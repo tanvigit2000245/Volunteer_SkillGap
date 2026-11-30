@@ -195,7 +195,8 @@ export default function AuthenticatedView() {
     date: new Date().toISOString().split('T')[0],
     shiftStart: '09:00',
     shiftEnd: '17:00',
-    requiredSkills: 'Medical Advanced',
+    requiredSkills: '',
+    requiredSkillsList: ['Medical Advanced'],
     requiredVolunteers: 4,
     tier: 'Tier 2',
   });
@@ -703,6 +704,37 @@ export default function AuthenticatedView() {
   const handleCreateLocation = async (e) => {
     e.preventDefault();
     if (!newLocationForm.name) return;
+
+    // Combine chip list + any un-submitted text in input (comma-separated)
+    const pendingParts = (newLocationForm.requiredSkills || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const skillsToSubmit = [...(newLocationForm.requiredSkillsList || [])];
+    for (const part of pendingParts) {
+      if (!skillsToSubmit.some((s) => s.toLowerCase() === part.toLowerCase())) {
+        skillsToSubmit.push(part);
+      }
+    }
+
+    if (skillsToSubmit.length === 0) {
+      showToast('Please add at least one required skill.', 'error');
+      return;
+    }
+
+    // Distribute needed volunteers across all added skills (each >= 1)
+    const totalVols = Math.max(1, Number(newLocationForm.requiredVolunteers) || 1);
+    const skillCount = skillsToSubmit.length;
+    const baseCount = Math.floor(totalVols / skillCount);
+    const remainder = totalVols % skillCount;
+    const requirementsPayload = skillsToSubmit.map((skillName, idx) => ({
+      task: `${skillName} Support`,
+      requiredSkill: skillName,
+      requiredCount: Math.max(1, baseCount + (idx < remainder ? 1 : 0)),
+      isSafetyCritical: newLocationForm.tier === 'Tier 3',
+      minProficiency: 3,
+    }));
+
     try {
       const created = await createLocation({
         name: newLocationForm.name,
@@ -711,19 +743,13 @@ export default function AuthenticatedView() {
         date: newLocationForm.date ? new Date(newLocationForm.date).toISOString() : new Date().toISOString(),
         shiftStart: newLocationForm.shiftStart || '09:00',
         shiftEnd: newLocationForm.shiftEnd || '17:00',
-        requirements: [{
-          task: 'Emergency Support',
-          requiredSkill: newLocationForm.requiredSkills,
-          requiredCount: newLocationForm.requiredVolunteers,
-          isSafetyCritical: newLocationForm.tier === 'Tier 3',
-          minProficiency: 3,
-        }],
+        requirements: requirementsPayload,
       });
       const newLoc = mapDbLocation(
-        created?.data || { _id: Date.now().toString(), ...newLocationForm },
+        created?.data || { _id: Date.now().toString(), ...newLocationForm, requirements: requirementsPayload },
         0,
         true,
-        `Need ${newLocationForm.requiredVolunteers} ${newLocationForm.requiredSkills} volunteer(s).`
+        `Need ${totalVols} volunteer(s) with ${skillsToSubmit.join(', ')}.`
       );
       setLocations((prev) => [newLoc, ...prev]);
       setIsLocationModalOpen(false);
@@ -734,11 +760,12 @@ export default function AuthenticatedView() {
         date: new Date().toISOString().split('T')[0],
         shiftStart: '09:00',
         shiftEnd: '17:00',
-        requiredSkills: 'Medical Advanced',
+        requiredSkills: '',
+        requiredSkillsList: ['Medical Advanced'],
         requiredVolunteers: 4,
         tier: 'Tier 2',
       });
-      showToast(`Location "${newLoc.name}" added!`);
+      showToast(`Location "${newLoc.name}" added with ${skillsToSubmit.length} skill(s)!`);
     } catch (err) {
       showToast(`Failed to create location: ${err?.response?.data?.message || err.message}`, 'error');
     }
