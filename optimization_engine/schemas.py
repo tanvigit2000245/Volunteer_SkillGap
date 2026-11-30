@@ -1,9 +1,10 @@
 from typing import List, Optional, Dict, Any
+from datetime import datetime
 from pydantic import BaseModel, Field
 
 class VolunteerSkill(BaseModel):
     skill: str
-    proficiency: int = Field(ge=1, le=5)
+    proficiency: float = Field(ge=1, le=5)
 
 class VolunteerLanguage(BaseModel):
     language: str
@@ -22,7 +23,8 @@ class VolunteerData(BaseModel):
     skills: List[VolunteerSkill] = []
     languages: List[VolunteerLanguage] = []
     mobilityLevel: str = "Medium"
-    experienceYears: int = 0
+    experienceYears: float = Field(default=0, ge=0)
+    busyUntil: Optional[datetime] = None
     homeAddress: Optional[str] = ""
     city: Optional[str] = ""
     availability: List[AvailabilitySlot] = []
@@ -32,7 +34,9 @@ class RequirementData(BaseModel):
     id: str
     task: str
     requiredSkill: str
-    minProficiency: int = 1
+    startTime: Optional[str] = None
+    endTime: Optional[str] = None
+    minProficiency: float = Field(default=1, ge=1, le=5)
     requiredLanguage: Optional[str] = None
     minLanguageFluency: Optional[str] = "CONVERSATIONAL"
     mobilityLevel: str = "Low"
@@ -59,6 +63,7 @@ class ProposedAssignment(BaseModel):
     volunteerId: str
     task: str
     matchScore: float
+    availabilityOverride: bool = False
     scoreBreakdown: Dict[str, Any] = {}
     volunteerDetails: Optional[Dict[str, Any]] = None
     assignmentExplanation: Optional[str] = None

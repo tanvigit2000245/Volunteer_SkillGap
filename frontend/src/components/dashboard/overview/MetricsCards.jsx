@@ -6,7 +6,7 @@ import {
   Clock,
 } from 'lucide-react';
 
-const MetricsCards = ({ metrics }) => {
+const MetricsCards = ({ metrics, pendingPlans = 0 }) => {
   return (
     <section className="grid grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5">
 
@@ -23,6 +23,7 @@ const MetricsCards = ({ metrics }) => {
           <div className="text-2xl sm:text-3xl font-extrabold text-[#0f172a] mt-0.5">
             {(metrics?.totalVolunteers || 0).toLocaleString()}
           </div>
+          <p className="mt-1 text-[10px] text-slate-400">Registered volunteer profiles</p>
         </div>
       </div>
 
@@ -39,6 +40,7 @@ const MetricsCards = ({ metrics }) => {
           <div className="text-2xl sm:text-3xl font-extrabold text-[#0f172a] mt-0.5">
             {metrics?.staffingCoverage || 0}%
           </div>
+          <p className="mt-1 text-[10px] text-slate-400">Assigned slots in this view</p>
         </div>
       </div>
 
@@ -55,10 +57,11 @@ const MetricsCards = ({ metrics }) => {
           <div className="text-2xl sm:text-3xl font-extrabold text-[#ef4444] mt-0.5">
             {metrics?.activeSkillGaps || 0}
           </div>
+          <p className="mt-1 text-[10px] text-slate-400">For the selected assignment</p>
         </div>
       </div>
 
-      {/* Pending Reviews */}
+      {/* Pending Plans */}
       <div className="bg-white/95 rounded-3xl p-5 sm:p-6 shadow-sm border border-slate-100 hover:shadow-md transition-all flex items-center gap-4">
         <div className="w-12 h-12 rounded-2xl bg-[#fff8eb] border border-amber-100/60 flex items-center justify-center shrink-0">
           <Clock size={22} className="text-[#f59e0b]" />
@@ -66,11 +69,12 @@ const MetricsCards = ({ metrics }) => {
 
         <div>
           <div className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">
-            Pending Reviews
+            Pending Plans
           </div>
           <div className="text-2xl sm:text-3xl font-extrabold text-[#0f172a] mt-0.5">
-            {metrics?.pendingReviews || 0}
+            {pendingPlans}
           </div>
+          <p className="mt-1 text-[10px] text-slate-400">Awaiting confirmation in this view</p>
         </div>
       </div>
 

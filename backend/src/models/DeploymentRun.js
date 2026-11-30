@@ -22,6 +22,14 @@ const deploymentRunSchema = new Schema(
         required: true,
       },
     ],
+    isManual: {
+      type: Boolean,
+      default: false,
+    },
+    manualRequirementId: {
+      type: Schema.Types.ObjectId,
+      default: null,
+    },
     status: {
       type: String,
       enum: ["PROPOSED", "CONFIRMED", "CANCELLED"],

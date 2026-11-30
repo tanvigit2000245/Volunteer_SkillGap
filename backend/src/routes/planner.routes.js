@@ -7,10 +7,16 @@ import {
   override,
   confirm,
   getLocationCandidates,
-  assignVolunteer,
+  assignVolunteer as assignVolunteerToLocation,
   assignBestCandidates,
   rejectVolunteerAssignment,
 } from "../controllers/planner.controller.js";
+import {
+  assignVolunteer as assignVolunteerToRequirement,
+  complete,
+  deassign,
+  getCandidates,
+} from "../controllers/assignment.controller.js";
 import { protect, restrictTo } from "../middleware/auth.middleware.js";
 
 const router = express.Router();
@@ -40,8 +46,20 @@ router.post("/override", override);
 // Confirm deployment plan
 router.post("/confirm/:runId", confirm);
 
+// Requirement-specific manual assignment management
+router.get(
+  "/locations/:locationId/requirements/:requirementId/candidates",
+  getCandidates
+);
+router.post("/assignments", assignVolunteerToRequirement);
+router.patch("/assignments/:assignmentId/deassign", deassign);
+router.patch(
+  "/locations/:locationId/requirements/:requirementId/complete",
+  complete
+);
+
 // Direct volunteer assignment from Candidate Matching Pool
-router.post("/assign", assignVolunteer);
+router.post("/assign", assignVolunteerToLocation);
 
 // Auto-assign top candidate(s) with best matching percentage
 router.post("/assign-best", assignBestCandidates);

@@ -8,6 +8,7 @@ import volunteerRoutes from "./src/routes/volunteer.routes.js";
 import locationRoutes from "./src/routes/location.routes.js";
 import plannerRoutes from "./src/routes/planner.routes.js";
 import reportRoutes from "./src/routes/report.routes.js";
+import skillRoutes from "./src/routes/skill.routes.js";
 
 // Connect to MongoDB
 connectDB();
@@ -45,6 +46,7 @@ app.get("/", (_req, res) => res.json({ success: true, message: "API is running..
 app.use("/api/auth", authRoutes);
 app.use("/api/volunteer", volunteerRoutes);
 app.use("/api/locations", locationRoutes);
+app.use("/api/skills", skillRoutes);
 app.use("/api/planner", plannerRoutes);
 app.use("/api/reports", reportRoutes);
 

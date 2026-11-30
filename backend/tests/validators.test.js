@@ -10,6 +10,7 @@ import {
 import {
   validateLocation,
 } from "../src/validators/location.validator.js";
+import { validateSkill } from "../src/validators/skill.validator.js";
 
 // Helper to simulate express req, res, next
 const createMockReqRes = (body = {}, method = "POST") => {
@@ -124,5 +125,45 @@ test("validateLocation: requires name, date, shiftStart, and shiftEnd on POST", 
   const result = getResponse();
   assert.strictEqual(result.status, 400);
   assert.strictEqual(result.nextCalled, false);
+});
+
+test("validateLocation: rejects fractional volunteer headcounts", () => {
+  const { req, res, next, getResponse } = createMockReqRes({
+    name: "Shelter A",
+    date: "2026-12-01",
+    shiftStart: "09:00",
+    shiftEnd: "17:00",
+    requirements: [
+      {
+        task: "Teaching",
+        requiredSkill: "Teaching",
+        requiredCount: 1.5,
+      },
+    ],
+  });
+
+  validateLocation(req, res, next);
+  const result = getResponse();
+  assert.strictEqual(result.status, 400);
+  assert.match(result.json.message, /whole-number requiredCount/);
+  assert.strictEqual(result.nextCalled, false);
+});
+
+test("validateSkill: rejects a blank skill name", () => {
+  const { req, res, next, getResponse } = createMockReqRes({ name: "  " });
+
+  validateSkill(req, res, next);
+  const result = getResponse();
+  assert.strictEqual(result.status, 400);
+  assert.strictEqual(result.json.success, false);
+  assert.strictEqual(result.nextCalled, false);
+});
+
+test("validateSkill: trims a valid skill name", () => {
+  const { req, res, next, getResponse } = createMockReqRes({ name: "  First Aid  " });
+
+  validateSkill(req, res, next);
+  assert.strictEqual(getResponse().nextCalled, true);
+  assert.strictEqual(req.body.name, "First Aid");
 });
 

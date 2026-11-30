@@ -1,5 +1,6 @@
 import Location from "../models/Location.js";
 import Assignment from "../models/Assignment.js";
+import { expirePastAssignments } from "./assignment.service.js";
 
 /**
  * Checks whether a location's deployment date and shift end time has passed.
@@ -23,59 +24,28 @@ export const isDeploymentOver = (date, shiftEnd) => {
 };
 
 /**
- * Finds all active/confirmed assignments whose location shift is over,
- * marks them as COMPLETED, and releases the volunteers back to AVAILABLE.
- * Also marks past locations as COMPLETED.
+ * Expires assignments by their configured duration and marks past locations completed.
  */
 export const releaseExpiredAssignments = async () => {
-  try {
-    // 1. Release expired assignments whose shift has ended
-    const activeAssignments = await Assignment.find({
-      status: { $in: ["PROPOSED", "CONFIRMED"] },
-    }).populate("location", "date shiftEnd status");
+  const releasedCount = await expirePastAssignments();
+  const activeLocations = await Location.find({
+    status: { $in: ["UPCOMING", "ACTIVE"] },
+  });
+  const expiredLocationIds = activeLocations
+    .filter((location) => isDeploymentOver(location.date, location.shiftEnd))
+    .map((location) => location._id);
 
-    const expiredAssignmentIds = [];
-    for (const a of activeAssignments) {
-      if (!a.location) continue;
-      if (isDeploymentOver(a.location.date, a.location.shiftEnd)) {
-        expiredAssignmentIds.push(a._id);
-      }
-    }
-
-    if (expiredAssignmentIds.length > 0) {
-      await Assignment.updateMany(
-        { _id: { $in: expiredAssignmentIds } },
-        { $set: { status: "COMPLETED" } }
-      );
-    }
-
-    // 2. Mark past locations as COMPLETED
-    const activeLocations = await Location.find({
-      status: { $in: ["UPCOMING", "ACTIVE"] },
-    });
-
-    const expiredLocationIds = [];
-    for (const loc of activeLocations) {
-      if (isDeploymentOver(loc.date, loc.shiftEnd)) {
-        expiredLocationIds.push(loc._id);
-      }
-    }
-
-    if (expiredLocationIds.length > 0) {
-      await Location.updateMany(
-        { _id: { $in: expiredLocationIds } },
-        { $set: { status: "COMPLETED" } }
-      );
-    }
-
-    return {
-      releasedCount: expiredAssignmentIds.length,
-      completedLocationsCount: expiredLocationIds.length,
-    };
-  } catch (error) {
-    console.error("Error releasing expired assignments:", error);
-    return { releasedCount: 0, completedLocationsCount: 0 };
+  if (expiredLocationIds.length > 0) {
+    await Location.updateMany(
+      { _id: { $in: expiredLocationIds } },
+      { $set: { status: "COMPLETED" } }
+    );
   }
+
+  return {
+    releasedCount,
+    completedLocationsCount: expiredLocationIds.length,
+  };
 };
 
 /**
@@ -83,6 +53,29 @@ export const releaseExpiredAssignments = async () => {
  */
 export const createLocation = async (data) => {
   return Location.create(data);
+};
+
+export const withActiveAssignmentCounts = (locations, assignments) => {
+  const counts = new Map();
+  for (const assignment of assignments) {
+    if (!assignment.location || !assignment.requirementId) continue;
+    const key = `${assignment.location.toString()}:${assignment.requirementId.toString()}`;
+    counts.set(key, (counts.get(key) || 0) + 1);
+  }
+
+  return locations.map((location) => {
+    const data = typeof location.toObject === "function" ? location.toObject() : location;
+    return {
+      ...data,
+      requirements: (data.requirements || []).map((requirement) => {
+        const key = `${location._id || location.id}:${requirement._id}`;
+        return {
+          ...requirement,
+          activeAssignedCount: counts.get(key) || 0,
+        };
+      }),
+    };
+  });
 };
 
 /**
@@ -122,6 +115,12 @@ export const getAllLocations = async (query = {}) => {
       .limit(limitNum),
     Location.countDocuments(filter),
   ]);
+  const assignments = locations.length > 0
+    ? await Assignment.find({
+        location: { $in: locations.map((location) => location._id) },
+        status: { $in: ["PROPOSED", "CONFIRMED"] },
+      }).select("location requirementId").lean()
+    : [];
 
   // Enrich each location with real database assignment metrics
   const locIds = locations.map((l) => l._id);
@@ -151,7 +150,7 @@ export const getAllLocations = async (query = {}) => {
   });
 
   return {
-    locations: enrichedLocations,
+    locations: withActiveAssignmentCounts(enrichedLocations, assignments),
     pagination: {
       total,
       page: pageNum,
@@ -216,7 +215,33 @@ export const updateRequirement = async (locationId, requirementId, updateData) =
     throw error;
   }
 
-  Object.assign(reqDoc, updateData);
+  const updates = { ...updateData };
+  if (updates.requiredCount !== undefined) {
+    if (!Number.isInteger(updates.requiredCount) || updates.requiredCount < 1) {
+      const error = new Error("requiredCount must be a whole number greater than zero.");
+      error.statusCode = 400;
+      throw error;
+    }
+    if (reqDoc.status === "COMPLETED") {
+      const error = new Error("Completed assignments cannot be changed.");
+      error.statusCode = 409;
+      throw error;
+    }
+
+    await expirePastAssignments();
+    const activeAssignments = await Assignment.find({
+      location: locationId,
+      requirementId,
+      status: { $in: ["PROPOSED", "CONFIRMED"] },
+    }).select("expiresAt");
+    if (updates.requiredCount < activeAssignments.length) {
+      const error = new Error("Required volunteer count cannot be lower than the active assignments.");
+      error.statusCode = 409;
+      throw error;
+    }
+  }
+
+  Object.assign(reqDoc, updates);
   await location.save();
   return location;
 };

@@ -1,9 +1,11 @@
 import axios from "axios";
+import Assignment from "../models/Assignment.js";
 import Volunteer from "../models/Volunteer.js";
 import Auth from "../models/Auth.js";
 import Location from "../models/Location.js";
-import Assignment from "../models/Assignment.js";
 import { releaseExpiredAssignments, isDeploymentOver } from "./location.service.js";
+
+const ACTIVE_ASSIGNMENT_STATUSES = ["PROPOSED", "CONFIRMED"];
 
 // Helper for mobility numerical ranking
 const MOBILITY_MAP = {
@@ -129,6 +131,51 @@ const timeToMinutes = (timeStr) => {
   return (h || 0) * 60 + (m || 0);
 };
 
+const getVolunteerCommitments = async (now = new Date()) => {
+  const assignments = await Assignment.find({
+    status: { $in: ACTIVE_ASSIGNMENT_STATUSES },
+  }).populate("location", "date shiftEnd");
+  const busyUntilByVolunteer = new Map();
+  const expiredIds = [];
+
+  for (const assignment of assignments) {
+    let expiresAt = assignment.expiresAt;
+    if (!expiresAt && assignment.location) {
+      const locationDate = new Date(assignment.location.date);
+      const endTime = assignment.endTime || assignment.location.shiftEnd;
+      if (
+        !Number.isNaN(locationDate.getTime()) &&
+        /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(endTime || "")
+      ) {
+        expiresAt = new Date(
+          `${locationDate.toISOString().slice(0, 10)}T${endTime}:00.000Z`
+        );
+      }
+    }
+    if (!expiresAt) continue;
+
+    if (expiresAt.getTime() <= now.getTime()) {
+      expiredIds.push(assignment._id);
+      continue;
+    }
+
+    const volunteerId = assignment.volunteer.toString();
+    const currentExpiration = busyUntilByVolunteer.get(volunteerId);
+    if (!currentExpiration || expiresAt > currentExpiration) {
+      busyUntilByVolunteer.set(volunteerId, expiresAt);
+    }
+  }
+
+  if (expiredIds.length > 0) {
+    await Assignment.updateMany(
+      { _id: { $in: expiredIds }, status: { $in: ACTIVE_ASSIGNMENT_STATUSES } },
+      { $set: { status: "COMPLETED", completedAt: now } }
+    );
+  }
+
+  return busyUntilByVolunteer;
+};
+
 /**
  * Check if a volunteer is available during a specific date and shift window.
  * Returns { isAvailable: boolean, matchLevel: 'FULL' | 'PARTIAL' | 'FLEXIBLE' | 'DATE_MISMATCH' | 'NONE', details: string }
@@ -235,7 +282,23 @@ export const evaluateHardConstraints = (
 ) => {
   const failureReasons = [];
 
-  // 1. Skill & Minimum Proficiency check using flexible matcher
+  const availResult = checkAvailabilityDetailed(volunteer, locationDate, shiftStart, shiftEnd);
+  if (!availResult.isAvailable) failureReasons.push("AVAILABILITY_SHIFT_CONFLICT");
+
+  if (volunteer.busyUntil) {
+    const targetDate = locationDate ? new Date(locationDate).toISOString().split("T")[0] : "";
+    const targetStart = new Date(`${targetDate}T${shiftStart}:00.000Z`);
+    const busyUntil = new Date(volunteer.busyUntil);
+    if (
+      !Number.isNaN(targetStart.getTime()) &&
+      !Number.isNaN(busyUntil.getTime()) &&
+      targetStart < busyUntil
+    ) {
+      failureReasons.push("VOLUNTEER_COMMITTED_TO_ACTIVE_ASSIGNMENT");
+    }
+  }
+
+  // Match normalized aliases as well as exact skill names.
   const volunteerSkill = (volunteer.skills || []).find((s) =>
     skillsMatch(s.skillName || s.skill || "", requirement.requiredSkill)
   );
@@ -281,12 +344,6 @@ export const evaluateHardConstraints = (
   const reqMobilityScore = MOBILITY_MAP[requirement.minMobilityLevel || "Low"] || 1;
   if (volMobilityScore < reqMobilityScore) {
     failureReasons.push("MOBILITY_LEVEL_INSUFFICIENT");
-  }
-
-  // 4. Availability analysis: date and shift timing must match
-  const availResult = checkAvailabilityDetailed(volunteer, locationDate, shiftStart, shiftEnd);
-  if (!availResult.isAvailable) {
-    failureReasons.push("AVAILABILITY_SHIFT_CONFLICT");
   }
 
   // 5. Location matching check: volunteer location must match site location
@@ -475,6 +532,9 @@ export const runLocalConstraintMatching = (locations, allVolunteers) => {
     const assignedToday = assignedVolunteersByDate.get(locDateStr);
 
     for (const req of location.requirements || []) {
+      if (req.status === "COMPLETED") continue;
+      const requirementStart = req.startTime || location.shiftStart;
+      const requirementEnd = req.endTime || location.shiftEnd;
       const candidates = [];
       const metrics = {
         totalVolunteers: allVolunteers.length,
@@ -492,8 +552,8 @@ export const runLocalConstraintMatching = (locations, allVolunteers) => {
           vol,
           req,
           location.date,
-          location.shiftStart,
-          location.shiftEnd,
+          requirementStart,
+          requirementEnd,
           location.city || location.address
         );
 
@@ -515,9 +575,14 @@ export const runLocalConstraintMatching = (locations, allVolunteers) => {
         if (evalResult.failureReasons.includes("AVAILABILITY_SHIFT_CONFLICT")) {
           metrics.shiftUnavailableCount++;
         }
+        if (evalResult.failureReasons.includes("VOLUNTEER_COMMITTED_TO_ACTIVE_ASSIGNMENT")) {
+          metrics.alreadyAssignedCount++;
+        }
 
-        // Only candidates who satisfy all hard constraints are eligible for allocation
-        if (evalResult.eligible) {
+        const availabilityOverride =
+          evalResult.failureReasons.length === 1 &&
+          evalResult.failureReasons[0] === "AVAILABILITY_SHIFT_CONFLICT";
+        if (evalResult.eligible || availabilityOverride) {
           if (assignedToday.has(volId)) {
             metrics.alreadyAssignedCount++;
           } else {
@@ -534,14 +599,19 @@ export const runLocalConstraintMatching = (locations, allVolunteers) => {
               volunteer: vol,
               matchScore: scoring.matchScore,
               scoreBreakdown: scoring.scoreBreakdown,
+              availabilityOverride,
               evalResult,
             });
           }
         }
       }
 
-      // If there are more candidates than required, select top candidates with the best matching percentage
-      candidates.sort((a, b) => b.matchScore - a.matchScore);
+      // Prefer volunteers who meet the shift window before using an override.
+      candidates.sort(
+        (a, b) =>
+          Number(a.availabilityOverride) - Number(b.availabilityOverride) ||
+          b.matchScore - a.matchScore
+      );
 
       const assignedCount = Math.min(candidates.length, req.requiredCount);
 
@@ -563,6 +633,7 @@ export const runLocalConstraintMatching = (locations, allVolunteers) => {
           volunteerId: candidate.volunteer._id,
           task: req.task,
           matchScore: candidate.matchScore,
+          availabilityOverride: candidate.availabilityOverride,
           scoreBreakdown: candidate.scoreBreakdown,
           volunteerDetails: {
             fullName: candidate.volunteer.user?.fullName,
@@ -607,60 +678,78 @@ export const runLocalConstraintMatching = (locations, allVolunteers) => {
   };
 };
 
+export const buildOptimizationPayload = (locations, allVolunteers) => ({
+  locations: locations.map((loc) => ({
+    id: loc._id.toString(),
+    name: loc.name,
+    address: loc.address || "",
+    city: loc.city || "",
+    date: new Date(loc.date).toISOString().split("T")[0],
+    shiftStart: loc.shiftStart,
+    shiftEnd: loc.shiftEnd,
+    requirements: (loc.requirements || [])
+      .filter((req) => req.status !== "COMPLETED")
+      .map((req) => ({
+        id: req._id.toString(),
+        task: req.task,
+        requiredSkill: req.requiredSkill,
+        startTime: req.startTime || loc.shiftStart,
+        endTime: req.endTime || loc.shiftEnd,
+        minProficiency: req.minProficiency || 1,
+        requiredLanguage: req.requiredLanguage || null,
+        minLanguageFluency: req.minLanguageFluency || "CONVERSATIONAL",
+        mobilityLevel: req.minMobilityLevel || "Low",
+        requiredCount: req.requiredCount || 1,
+        isSafetyCritical: Boolean(req.isSafetyCritical),
+      })),
+  })),
+  volunteers: allVolunteers.map((vol) => ({
+    id: vol._id.toString(),
+    fullName: vol.user?.fullName || "Volunteer",
+    email: vol.user?.email || "",
+    phone: vol.phone || "",
+    skills: (vol.skills || [])
+      .filter((skill) => skill.skillName || skill.skill)
+      .map((skill) => ({
+        skill: skill.skillName || skill.skill,
+        proficiency: skill.proficiency,
+      })),
+    languages: (vol.languages || [])
+      .filter((language) => language.language)
+      .map((language) => ({
+        language: language.language,
+        fluency: language.fluency || language.proficiency || "CONVERSATIONAL",
+      })),
+    mobilityLevel: vol.mobilityLevel || "Medium",
+    experienceYears: vol.experienceYears || 0,
+    homeAddress: vol.homeAddress || "",
+    city: vol.city || "",
+    busyUntil: vol.busyUntil ? new Date(vol.busyUntil).toISOString() : null,
+    availability: (vol.availability || []).map((availability) => ({
+      date: new Date(availability.date).toISOString().split("T")[0],
+      startTime: availability.startTime,
+      endTime: availability.endTime,
+    })),
+    rating: vol.rating || 5.0,
+  })),
+});
+
 /**
  * Runs matching and gap detection across service locations and a volunteer pool.
  * Seamless fallback between external Python HiGHS MILP and local engine.
  */
 export const runConstraintMatching = async (locations) => {
   const allVolunteers = await Volunteer.find().populate("user", "fullName email role");
+  const busyUntilByVolunteer = await getVolunteerCommitments();
+  const matchingVolunteers = allVolunteers.map((volunteer) => ({
+    ...(volunteer.toObject ? volunteer.toObject() : volunteer),
+    busyUntil: busyUntilByVolunteer.get(volunteer._id.toString()) || null,
+  }));
 
   const engineUrl = process.env.ENGINE_URL;
   if (engineUrl) {
     try {
-      const payload = {
-        locations: locations.map((loc) => ({
-          id: loc._id.toString(),
-          name: loc.name,
-          address: loc.address || "",
-          city: loc.city || "",
-          date: new Date(loc.date).toISOString().split("T")[0],
-          shiftStart: loc.shiftStart,
-          shiftEnd: loc.shiftEnd,
-          requirements: (loc.requirements || []).map((req) => ({
-            id: req._id.toString(),
-            task: req.task,
-            requiredSkill: req.requiredSkill,
-            minProficiency: req.minProficiency || 1,
-            requiredLanguage: req.requiredLanguage || null,
-            minLanguageFluency: req.minLanguageFluency || "CONVERSATIONAL",
-            mobilityLevel: req.mobilityLevel || "Low",
-            requiredCount: req.requiredCount || 1,
-            isSafetyCritical: Boolean(req.isSafetyCritical),
-          })),
-        })),
-        volunteers: allVolunteers.map((vol) => ({
-          id: vol._id.toString(),
-          fullName: vol.user?.fullName || "Volunteer",
-          email: vol.user?.email || "",
-          phone: vol.phone || "",
-          skills: (vol.skills || []).map((s) => ({
-            skill: s.skill || s.skillName || "",
-            proficiency: s.proficiency || 1,
-          })),
-          languages: (vol.languages || []).map((l) => ({
-            language: l.language,
-            fluency: l.proficiency || l.fluency || "CONVERSATIONAL",
-          })),
-          mobilityLevel: vol.mobilityLevel || "Medium",
-          experienceYears: vol.experienceYears || 0,
-          availability: (vol.availability || []).map((a) => ({
-            date: new Date(a.date).toISOString().split("T")[0],
-            startTime: a.startTime,
-            endTime: a.endTime,
-          })),
-          rating: vol.rating || 5.0,
-        })),
-      };
+      const payload = buildOptimizationPayload(locations, matchingVolunteers);
 
       const response = await axios.post(
         `${engineUrl.replace(/\/$/, "")}/api/optimize`,
@@ -682,13 +771,24 @@ export const runConstraintMatching = async (locations) => {
         };
       }
     } catch (err) {
-      console.warn(
-        `[MatchingEngine] Python Optimization Service at ${engineUrl} not reachable (${err.message}). Seamlessly falling back to local heuristic matching engine.`
-      );
+      if (err.response) {
+        const detail = err.response.data?.detail;
+        const safeDetail = Array.isArray(detail)
+          ? detail.map(({ loc, msg, type }) => ({ loc, msg, type }))
+          : detail || err.message;
+        console.warn(
+          `[MatchingEngine] Python Optimization Service rejected the request (HTTP ${err.response.status}): ${JSON.stringify(safeDetail)}. Falling back to local heuristic matching engine.`
+        );
+      } else {
+        console.warn(
+          `[MatchingEngine] Python Optimization Service at ${engineUrl} is unavailable (${err.message}). Falling back to local heuristic matching engine.`
+        );
+      }
     }
   }
 
-  return runLocalConstraintMatching(locations, allVolunteers);
+  // 3. Fallback to local heuristic matching
+  return runLocalConstraintMatching(locations, matchingVolunteers);
 };
 
 /**

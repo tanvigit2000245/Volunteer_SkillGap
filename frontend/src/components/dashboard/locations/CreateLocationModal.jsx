@@ -1,6 +1,6 @@
 
-import React from 'react';
-import { X, Plus } from 'lucide-react';
+import React, { useState } from 'react';
+import { Plus, X } from 'lucide-react';
 
 const CreateLocationModal = ({
   isOpen,
@@ -8,8 +8,19 @@ const CreateLocationModal = ({
   newLocationForm,
   setNewLocationForm,
   handleCreateLocation,
+  availableSkills,
+  loadingSkills,
+  onAddCustomSkill,
 }) => {
+  const [selectedSkill, setSelectedSkill] = useState('');
+  const [customSkill, setCustomSkill] = useState('');
+  const [savingCustomSkill, setSavingCustomSkill] = useState(false);
+  const [skillError, setSkillError] = useState('');
+
   if (!isOpen) return null;
+
+  const customSkillOption = '__custom__';
+  const skillsList = newLocationForm.requiredSkillsList || [];
 
   const handleChange = (field, value) => {
     setNewLocationForm((prev) => ({
@@ -18,42 +29,49 @@ const CreateLocationModal = ({
     }));
   };
 
-  const skillsList = newLocationForm.requiredSkillsList || [];
+  const addSkill = async () => {
+    const isCustomSkill = selectedSkill === customSkillOption;
+    let skill = isCustomSkill ? customSkill.trim() : selectedSkill.trim();
+    if (!skill) {
+      setSkillError('Select a skill or enter a custom skill first.');
+      return;
+    }
 
-  const addSkillsFromInput = (rawText) => {
-    const parts = (rawText ?? newLocationForm.requiredSkills ?? '')
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean);
-    if (parts.length === 0) return;
+    setSkillError('');
+    if (isCustomSkill) {
+      setSavingCustomSkill(true);
+      try {
+        skill = await onAddCustomSkill(skill);
+      } catch (error) {
+        setSkillError(error?.response?.data?.message || error.message || 'Failed to add custom skill.');
+        setSavingCustomSkill(false);
+        return;
+      }
+      setSavingCustomSkill(false);
+    }
 
     setNewLocationForm((prev) => {
-      const existing = prev.requiredSkillsList || [];
-      const merged = [...existing];
-      for (const skill of parts) {
-        if (!merged.some((e) => e.toLowerCase() === skill.toLowerCase())) {
-          merged.push(skill);
-        }
-      }
-      return {
-        ...prev,
-        requiredSkillsList: merged,
-        requiredSkills: '',
-      };
+      const currentSkills = prev.requiredSkillsList || [];
+      const nextSkills = currentSkills.some((item) => item.toLowerCase() === skill.toLowerCase())
+        ? currentSkills
+        : [...currentSkills, skill];
+      return { ...prev, requiredSkillsList: nextSkills, requiredSkills: '' };
     });
+    setSelectedSkill('');
+    setCustomSkill('');
   };
 
-  const removeSkill = (indexToRemove) => {
+  const removeSkill = (skillToRemove) => {
     setNewLocationForm((prev) => ({
       ...prev,
-      requiredSkillsList: (prev.requiredSkillsList || []).filter((_, i) => i !== indexToRemove),
+      requiredSkillsList: (prev.requiredSkillsList || []).filter((skill) => skill !== skillToRemove),
     }));
   };
 
-  const handleSkillKeyDown = (e) => {
-    if (e.key === 'Enter' || e.key === ',') {
-      e.preventDefault();
-      addSkillsFromInput();
+  const handleSkillKeyDown = (event) => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      addSkill();
     }
   };
 
@@ -116,82 +134,70 @@ const CreateLocationModal = ({
           {/* City */}
           <div>
             <label className="text-slate-600 block mb-1">
-              City / Deployment Region *
+              City
             </label>
 
             <input
               type="text"
-              required
-              placeholder="e.g. Mumbai, Delhi, Metro Area"
+              placeholder="City name"
               value={newLocationForm.city}
               onChange={(e) => handleChange('city', e.target.value)}
               className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 focus:outline-none focus:border-indigo-500 font-medium"
             />
           </div>
 
-          {/* Date and Shift Timing */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          {/* Date and shift timing */}
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
             <div>
-              <label className="text-slate-600 block mb-1">
-                Deployment Date *
-              </label>
-
+              <label className="text-slate-600 block mb-1">Deployment Date *</label>
               <input
                 type="date"
                 required
                 value={newLocationForm.date || ''}
-                onChange={(e) => handleChange('date', e.target.value)}
-                className="w-full px-3 py-2 rounded-xl border border-slate-200 focus:outline-none focus:border-indigo-500 font-medium"
+                onChange={(event) => handleChange('date', event.target.value)}
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 focus:outline-none focus:border-indigo-500 font-medium"
               />
             </div>
-
             <div>
-              <label className="text-slate-600 block mb-1">
-                Shift Start *
-              </label>
-
+              <label className="text-slate-600 block mb-1">Shift Start *</label>
               <input
                 type="time"
                 required
                 value={newLocationForm.shiftStart || '09:00'}
-                onChange={(e) => handleChange('shiftStart', e.target.value)}
-                className="w-full px-3 py-2 rounded-xl border border-slate-200 focus:outline-none focus:border-indigo-500 font-medium"
+                onChange={(event) => handleChange('shiftStart', event.target.value)}
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 focus:outline-none focus:border-indigo-500 font-medium"
               />
             </div>
-
             <div>
-              <label className="text-slate-600 block mb-1">
-                Shift End *
-              </label>
-
+              <label className="text-slate-600 block mb-1">Shift End *</label>
               <input
                 type="time"
                 required
                 value={newLocationForm.shiftEnd || '17:00'}
-                onChange={(e) => handleChange('shiftEnd', e.target.value)}
-                className="w-full px-3 py-2 rounded-xl border border-slate-200 focus:outline-none focus:border-indigo-500 font-medium"
+                onChange={(event) => handleChange('shiftEnd', event.target.value)}
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 focus:outline-none focus:border-indigo-500 font-medium"
               />
             </div>
           </div>
 
-          {/* Required Skills (Multiple) */}
+          {/* Required Skills */}
           <div>
             <label className="text-slate-600 block mb-1">
-              Required Skills * <span className="text-slate-400 font-normal">(Add one or more — candidates with any matching skill will be shown)</span>
+              Required Skills * <span className="text-slate-400 font-normal">(Add one or more)</span>
             </label>
 
             {skillsList.length > 0 && (
               <div className="flex flex-wrap gap-1.5 mb-2">
-                {skillsList.map((skill, idx) => (
+                {skillsList.map((skill) => (
                   <span
-                    key={`${skill}-${idx}`}
+                    key={skill}
                     className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 text-[11px] font-bold"
                   >
                     <span>{skill}</span>
                     <button
                       type="button"
-                      onClick={() => removeSkill(idx)}
-                      className="text-indigo-400 hover:text-rose-600 transition-colors"
+                      onClick={() => removeSkill(skill)}
+                      className="text-indigo-400 hover:text-rose-600"
                       aria-label={`Remove ${skill}`}
                     >
                       <X size={12} />
@@ -202,24 +208,45 @@ const CreateLocationModal = ({
             )}
 
             <div className="flex gap-2">
-              <input
-                type="text"
-                required={skillsList.length === 0}
-                placeholder="e.g. Teaching, First Aid (press Enter or Add)"
-                value={newLocationForm.requiredSkills}
-                onChange={(e) => handleChange('requiredSkills', e.target.value)}
+              <select
+                value={selectedSkill}
+                onChange={(event) => {
+                  setSelectedSkill(event.target.value);
+                  setSkillError('');
+                }}
                 onKeyDown={handleSkillKeyDown}
-                className="flex-1 px-3.5 py-2.5 rounded-xl border border-slate-200 focus:outline-none focus:border-indigo-500 font-medium"
-              />
+                disabled={loadingSkills || savingCustomSkill}
+                className="flex-1 min-w-0 px-3.5 py-2.5 rounded-xl border border-slate-200 focus:outline-none focus:border-indigo-500 font-medium"
+              >
+                <option value="">{loadingSkills ? 'Loading skills…' : 'Select a skill'}</option>
+                {availableSkills.map((skill) => <option key={skill} value={skill}>{skill}</option>)}
+                <option value={customSkillOption}>Add a custom skill…</option>
+              </select>
               <button
                 type="button"
-                onClick={() => addSkillsFromInput()}
-                className="px-3.5 py-2.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 font-bold flex items-center gap-1 shrink-0 transition-colors"
+                onClick={addSkill}
+                disabled={loadingSkills || savingCustomSkill}
+                className="px-3.5 py-2.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 disabled:opacity-50 text-indigo-700 border border-indigo-200 font-bold flex items-center gap-1 shrink-0"
               >
-                <Plus size={14} />
-                <span>Add</span>
+                {savingCustomSkill ? 'Saving…' : <><Plus size={14} /><span>Add</span></>}
               </button>
             </div>
+            {selectedSkill === customSkillOption && (
+              <input
+                type="text"
+                maxLength={80}
+                placeholder="Enter a custom skill"
+                value={customSkill}
+                onChange={(event) => {
+                  setCustomSkill(event.target.value);
+                  setSkillError('');
+                }}
+                onKeyDown={handleSkillKeyDown}
+                disabled={savingCustomSkill}
+                className="w-full mt-2 px-3.5 py-2.5 rounded-xl border border-slate-200 focus:outline-none focus:border-indigo-500 font-medium"
+              />
+            )}
+            {skillError && <p role="alert" className="mt-1 text-rose-600 font-medium">{skillError}</p>}
           </div>
 
           {/* Volunteers and Priority */}

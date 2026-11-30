@@ -1,35 +1,6 @@
 import time
-from typing import List, Dict, Any, Tuple, Optional
-import numpy as np
-from scipy.optimize import milp, LinearConstraint, Bounds
-
-from schemas import (
-    OptimizationRequest,
-    OptimizationResponse,
-    ProposedAssignment,
-    DetectedSkillGap,
-    GapExplanation,
-    GapMetrics,
-    OptimizationStats,
-    LocationData,
-    RequirementData,
-    VolunteerData,
-)
-
-MOBILITY_MAP = {
-    "Low": 1,
-    "Medium": 2,
-    "High": 3,
-}
-
-FLUENCY_MAP = {
-    "BASIC": 1,
-    "CONVERSATIONAL": 2,
-    "FLUENT": 3,
-}
-
-import time
 import re
+from datetime import datetime, timezone
 from typing import List, Dict, Any, Tuple, Optional
 import numpy as np
 from scipy.optimize import milp, LinearConstraint, Bounds
@@ -58,6 +29,8 @@ FLUENCY_MAP = {
     "CONVERSATIONAL": 2,
     "FLUENT": 3,
 }
+
+AVAILABILITY_OVERRIDE_PENALTY = 1000.0
 
 def normalize_skill(s: str) -> str:
     return re.sub(r"[^a-z0-9]", "", (s or "").lower())
@@ -233,6 +206,19 @@ def evaluate_hard_constraints(
     if not avail_res.get("isAvailable"):
         failure_reasons.append("AVAILABILITY_SHIFT_CONFLICT")
 
+    if volunteer.busyUntil:
+        try:
+            target_start = datetime.fromisoformat(
+                f"{location_date.split('T')[0]}T{shift_start}:00+00:00"
+            )
+        except ValueError:
+            target_start = None
+        busy_until = volunteer.busyUntil
+        if busy_until.tzinfo is None:
+            busy_until = busy_until.replace(tzinfo=timezone.utc)
+        if target_start and target_start < busy_until:
+            failure_reasons.append("VOLUNTEER_COMMITTED_TO_ACTIVE_ASSIGNMENT")
+
     # 5. Location matching check
     if location_city and location_city.strip():
         vol_city = (getattr(volunteer, "homeAddress", "") or getattr(volunteer, "city", "") or "").lower().strip()
@@ -346,7 +332,9 @@ def build_gap_explanation(shortage: int, metrics: GapMetrics, requirement: Requi
             )
         if metrics.alreadyAssignedCount > 0:
             reason_codes.append("ALREADY_ASSIGNED_TO_OTHER_TASK")
-            parts.append(f"{metrics.alreadyAssignedCount} eligible volunteer(s) were assigned to competing tasks")
+            parts.append(
+                f"{metrics.alreadyAssignedCount} volunteer(s) are committed to another assignment or assigned to competing tasks"
+            )
 
     if not reason_codes and parts:
         reason_codes.append("INSUFFICIENT_POOL")
@@ -392,8 +380,8 @@ def solve_global_assignment(request: OptimizationRequest) -> OptimizationRespons
                 vol,
                 req,
                 loc.date,
-                loc.shiftStart,
-                loc.shiftEnd,
+                req.startTime or loc.shiftStart,
+                req.endTime or loc.shiftEnd,
                 location_city=loc.city or loc.address,
             )
 
@@ -407,8 +395,13 @@ def solve_global_assignment(request: OptimizationRequest) -> OptimizationRespons
                 metrics.mobilityDeficitCount += 1
             if "AVAILABILITY_SHIFT_CONFLICT" in eval_res["failureReasons"]:
                 metrics.shiftUnavailableCount += 1
+            if "VOLUNTEER_COMMITTED_TO_ACTIVE_ASSIGNMENT" in eval_res["failureReasons"]:
+                metrics.alreadyAssignedCount += 1
 
-            if eval_res["eligible"]:
+            availability_override = eval_res["failureReasons"] == [
+                "AVAILABILITY_SHIFT_CONFLICT"
+            ]
+            if eval_res["eligible"] or availability_override:
                 scoring = calculate_match_score(
                     vol,
                     req,
@@ -424,6 +417,7 @@ def solve_global_assignment(request: OptimizationRequest) -> OptimizationRespons
                     "volunteer": vol,
                     "matchScore": scoring["matchScore"],
                     "scoreBreakdown": scoring["scoreBreakdown"],
+                    "availabilityOverride": availability_override,
                 })
 
         gap_metrics_dict[key] = metrics
@@ -440,9 +434,16 @@ def solve_global_assignment(request: OptimizationRequest) -> OptimizationRespons
     if num_candidates > 0:
         try:
             # Build MILP with SciPy / HiGHS
-            # Objective: Maximize sum((1000 + matchScore) * x_i) => Minimize -sum(...)
-            BIG_M = 1000.0
-            c = -np.array([BIG_M + cp["matchScore"] for cp in candidate_pairs], dtype=float)
+            # Prioritize filling slots, then availability, then match scores.
+            assignment_bonus = (len(volunteers) + 1) * (
+                100.0 + AVAILABILITY_OVERRIDE_PENALTY
+            )
+            c = -np.array([
+                assignment_bonus
+                + cp["matchScore"]
+                - (AVAILABILITY_OVERRIDE_PENALTY if cp["availabilityOverride"] else 0.0)
+                for cp in candidate_pairs
+            ], dtype=float)
             integrality = np.ones(num_candidates, dtype=int)
             bounds = Bounds(0, 1)
 
@@ -493,6 +494,7 @@ def solve_global_assignment(request: OptimizationRequest) -> OptimizationRespons
                             volunteerId=vol.id,
                             task=req.task,
                             matchScore=cp["matchScore"],
+                            availabilityOverride=cp["availabilityOverride"],
                             scoreBreakdown=cp["scoreBreakdown"],
                             volunteerDetails={
                                 "fullName": vol.fullName,
@@ -516,7 +518,16 @@ def solve_global_assignment(request: OptimizationRequest) -> OptimizationRespons
 
     # Fallback to greedy if MILP was not used or failed
     if solver_name == "GREEDY_FALLBACK" and num_candidates > 0:
-        sorted_pairs = sorted(candidate_pairs, key=lambda cp: cp["matchScore"], reverse=True)
+        sorted_pairs = sorted(
+            candidate_pairs,
+            key=lambda cp: cp["matchScore"]
+            - (
+                AVAILABILITY_OVERRIDE_PENALTY
+                if cp["availabilityOverride"]
+                else 0.0
+            ),
+            reverse=True,
+        )
         for cp in sorted_pairs:
             key = cp["req_key"]
             req = cp["requirement"]
@@ -532,6 +543,7 @@ def solve_global_assignment(request: OptimizationRequest) -> OptimizationRespons
                     volunteerId=vol.id,
                     task=req.task,
                     matchScore=cp["matchScore"],
+                    availabilityOverride=cp["availabilityOverride"],
                     scoreBreakdown=cp["scoreBreakdown"],
                     volunteerDetails={
                         "fullName": vol.fullName,
@@ -569,7 +581,7 @@ def solve_global_assignment(request: OptimizationRequest) -> OptimizationRespons
                     if not was_assigned_here:
                         assigned_elsewhere += 1
 
-            metrics.alreadyAssignedCount = assigned_elsewhere
+            metrics.alreadyAssignedCount += assigned_elsewhere
             explanation = build_gap_explanation(shortage, metrics, req)
 
             detected_gaps.append(DetectedSkillGap(

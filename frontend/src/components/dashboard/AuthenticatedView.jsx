@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useContext } from 'react';
+import React, { useState, useEffect, useContext, useCallback, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import PlannerTab from './planner/PlannerTab.jsx';
 import LocationsTab from './locations/LocationsTab.jsx';
@@ -11,11 +11,19 @@ import MetricsCards from './overview/MetricsCards.jsx';
 import OptimizationResults from './planner/OptimizationResults.jsx';
 import CreateLocationModal from './locations/CreateLocationModal.jsx';
 import { AuthContext } from '../../context/AuthContext';
-import { getAllLocations, createLocation } from '../../api/locationApi';
+import { getAllLocations, createLocation, updateRequirement } from '../../api/locationApi';
 import { getAllVolunteers, getMyProfile, updateMyProfile, createVolunteerProfile } from '../../api/volunteerApi';
-import { previewMatching, generateDeploymentPlan, getDeploymentRuns, getLocationCandidates, assignVolunteer, assignBestCandidates } from '../../api/plannerApi';
+import {
+  assignVolunteerToRequirement,
+  completeAssignmentRequirement,
+  deassignVolunteer,
+  previewMatching,
+  generateDeploymentPlan,
+  getDeploymentRuns,
+} from '../../api/plannerApi';
 import { exportExcel, exportPDF } from '../../api/reportApi';
 import { getAllUsers, updateUserRole } from '../../api/authApi';
+import { createSkill, getAllSkills } from '../../api/skillApi';
 
 
 
@@ -42,32 +50,23 @@ function buildTags(loc) {
 }
 
 // ─── Helper: map raw DB location → UI location object ────────────────────────
-function mapDbLocation(l, coveragePct, hasAlert, alertMessage) {
+function mapDbLocation(l, coveragePct = 0, hasAlert = false, alertMessage = '') {
   const initials = (l.name || '')
     .split(' ')
     .map((w) => w[0])
     .join('')
     .slice(0, 3)
     .toUpperCase();
-  const totalRequired = l.totalRequired || (l.requirements || []).reduce((s, r) => s + (r.requiredCount || 1), 0) || 1;
-  const assignedCount = l.assignedCount || 0;
-  const actualCoverage = coveragePct !== undefined ? coveragePct : (l.coverage !== undefined ? l.coverage : (assignedCount > 0 ? Math.min(100, Math.round((assignedCount / totalRequired) * 100)) : 0));
-  const isSiteFull = l.isSiteFull !== undefined ? l.isSiteFull : (assignedCount >= totalRequired);
-
   return {
     id: l._id || l.id,
     siteCode: l.siteCode || `${initials}-${String(l._id || '').slice(-3).toUpperCase()}`,
     name: l.name,
     city: l.city || l.address || '',
-    date: l.date,
-    shiftStart: l.shiftStart || '09:00',
-    shiftEnd: l.shiftEnd || '17:00',
-    assignedCount,
-    totalRequired,
-    coverage: actualCoverage,
-    isSiteFull,
-    hasAlert: hasAlert !== undefined ? hasAlert : (assignedCount < totalRequired),
-    alertMessage: alertMessage || (assignedCount < totalRequired ? `Staffing needed: ${assignedCount}/${totalRequired} assigned.` : ''),
+    shiftStart: l.shiftStart,
+    shiftEnd: l.shiftEnd,
+    coverage: coveragePct,
+    hasAlert,
+    alertMessage,
     tags: buildTags(l),
     requirements: l.requirements || [],
     status: l.status || 'UPCOMING',
@@ -75,50 +74,83 @@ function mapDbLocation(l, coveragePct, hasAlert, alertMessage) {
   };
 }
 
-// ─── Helper: map backend-matched candidate → UI candidate object ──────────────
-function mapMatchedCandidate(candidate, type) {
-  const name = candidate.volunteerName || 'Unknown Volunteer';
-  const initials = name.split(' ').map((w) => w[0]).join('').slice(0, 2).toUpperCase();
-  const matchPct = candidate.matchPercentage || 0;
-  const matchScore = candidate.matchScore || matchPct;
+const getLocationDateValue = (rawDate) => {
+  const dateText = typeof rawDate === 'string' ? rawDate : '';
+  if (/^\d{4}-\d{2}-\d{2}(?:T00:00:00(?:\.000)?Z)?$/.test(dateText)) {
+    return dateText.slice(0, 10);
+  }
+
+  const date = new Date(rawDate);
+  if (Number.isNaN(date.getTime())) return '';
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${date.getFullYear()}-${month}-${day}`;
+};
+
+const getShiftCategory = (location) => {
+  const match = /^([01]\d|2[0-3]):[0-5]\d$/.exec(location.shiftStart || '');
+  if (!match) return '';
+  const startHour = Number(match[1]);
+  if (startHour >= 18 || startHour < 6) return 'Night Emergency';
+  return startHour < 12 ? 'Morning Shift' : 'Afternoon Shift';
+};
+
+const filterLocationsForView = (locations, filters) =>
+  locations.filter((location) => {
+    const rawDate = location.rawData?.date || location.date;
+    if (filters.date && getLocationDateValue(rawDate) !== filters.date) {
+      return false;
+    }
+    if (filters.region !== 'All Regions' && location.city !== filters.region) return false;
+    if (filters.shift !== 'All Shifts' && getShiftCategory(location) !== filters.shift) return false;
+    return true;
+  });
+
+const calculateStaffingCoverage = (locations) => {
+  const requirements = locations.flatMap((location) => location.requirements || []);
+  const requiredSlots = requirements.reduce(
+    (total, requirement) => total + Math.max(1, Number(requirement.requiredCount) || 1),
+    0
+  );
+  if (requiredSlots === 0) return 0;
+
+  const staffedSlots = requirements.reduce((total, requirement) => {
+    const requiredCount = Math.max(1, Number(requirement.requiredCount) || 1);
+    const staffedCount = requirement.status === 'COMPLETED'
+      ? requiredCount
+      : Math.min(requiredCount, Number(requirement.activeAssignedCount) || 0);
+    return total + staffedCount;
+  }, 0);
+  return Math.round((staffedSlots / requiredSlots) * 100);
+};
+
+// ─── Helper: map raw DB volunteer → UI candidate object ───────────────────────
+function mapDbVolunteer(vol, idx) {
+  const volName = vol.user?.fullName || `Volunteer ${idx + 1}`;
+  const volSkills = (vol.skills || []).map((s) =>
+    (s.skill || s.skillName || '').toUpperCase()
+  ).filter(Boolean);
+  const volLangs = (vol.languages || []).map((l) => l.language || '').filter(Boolean);
+  const exp = vol.experienceYears || 0;
+  const allTags = [...volSkills, ...volLangs].slice(0, 4);
+  const score = Math.min(99, Math.max(60, 70 + (vol.skills?.length || 0) * 5 + exp));
   const scoreColor =
-    matchScore >= 85 ? 'bg-[#10b981] text-white' :
-      matchScore >= 70 ? 'bg-[#06b6d4] text-white' :
-        matchScore >= 50 ? 'bg-[#3b82f6] text-white' :
-          matchScore >= 35 ? 'bg-[#f59e0b] text-white' :
-            'bg-[#ef4444] text-white';
-  const matchedSkillNames = (candidate.matchingSkills || []).map((s) => s.skill.toUpperCase());
-  const allSkillNames = (candidate.allSkills || []).map((s) => (s.skill || '').toUpperCase()).filter(Boolean);
-  const exp = candidate.experienceYears || 0;
+    score >= 95 ? 'bg-[#10b981] text-white' :
+      score >= 88 ? 'bg-[#06b6d4] text-white' :
+        score >= 80 ? 'bg-[#3b82f6] text-white' :
+          'bg-[#f59e0b] text-white';
   return {
-    id: candidate.volunteerId,
-    name,
-    title: `${matchedSkillNames[0] || allSkillNames[0] || 'Volunteer'} • ${exp}y Exp`,
-    matchScore,
-    matchPercentage: matchPct,
+    id: vol._id,
+    name: volName,
+    title: `${volSkills[0] || 'Trained Volunteer'} • ${exp}y Exp`,
+    matchScore: score,
     scoreColor,
-    initials,
-    skills: matchedSkillNames.length > 0 ? matchedSkillNames : allSkillNames.slice(0, 3),
-    status: candidate.isAlreadyAssigned ? 'assigned' : candidate.isDoubleBooked ? 'double_booked' : candidate.isAvailable ? 'available' : 'not_available',
-    isAvailable: candidate.isAvailable,
-    isAlreadyAssigned: candidate.isAlreadyAssigned,
-    isDoubleBooked: candidate.isDoubleBooked,
-    doubleBookedDetails: candidate.doubleBookedDetails,
+    initials: volName.split(' ').map((w) => w[0]).join('').slice(0, 2).toUpperCase(),
+    skills: allTags.length > 0 ? allTags : ['VOLUNTEER'],
+    status: 'available',
     assignedTo: null,
-    type,
-    matchingSkills: candidate.matchingSkills || [],
-    missingSkills: candidate.missingSkills || [],
-    totalRequiredSkills: candidate.totalRequiredSkills || 0,
-    scoreBreakdown: candidate.scoreBreakdown || {},
-    experienceYears: exp,
-    mobilityLevel: candidate.mobilityLevel || 'Medium',
-    homeAddress: candidate.homeAddress || '',
-    locationMatches: candidate.locationMatches !== false,
-    timeMatches: candidate.timeMatches !== false,
-    locationMismatchReason: candidate.locationMismatchReason || '',
-    timeMismatchReason: candidate.timeMismatchReason || '',
-    recommendationReason: candidate.recommendationReason || '',
-    rawData: candidate,
+    type: idx < Math.ceil((vol.skills?.length || 1) / 2) ? 'eligible' : 'suitable',
+    rawData: vol,
   };
 }
 
@@ -127,29 +159,34 @@ export default function AuthenticatedView() {
   const { user, logout } = useContext(AuthContext);
   const navigate = useNavigate();
 
-  // ── Tab state — volunteers default to their portal ─────────────────────────
-  const isVolunteerRole = user?.role === 'volunteer';
-  const [activeTab, setActiveTab] = useState(isVolunteerRole ? 'my_portal' : 'planner');
+  // ── Tab state ──────────────────────────────────────────────────────────────
+  const [activeTab, setActiveTab] = useState('planner');
 
   // ── Filter bar ────────────────────────────────────────────────────────────
-  const [selectedDate, setSelectedDate] = useState(() => new Date().toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' }));
+  const [selectedDate, setSelectedDate] = useState('');
   const [selectedRegion, setSelectedRegion] = useState('All Regions');
   const [selectedShift, setSelectedShift] = useState('All Shifts');
+  const [appliedFilters, setAppliedFilters] = useState(() => ({
+    date: '',
+    region: 'All Regions',
+    shift: 'All Shifts',
+  }));
   const [candidateFilter, setCandidateFilter] = useState('eligible');
-  const [selectedLocationId, setSelectedLocationId] = useState(null);
 
   // ── Metrics ───────────────────────────────────────────────────────────────
   const [metrics, setMetrics] = useState({
     totalVolunteers: 0,
-    staffingCoverage: 0,
     activeSkillGaps: 0,
-    pendingReviews: 0,
   });
 
   // ── Data ──────────────────────────────────────────────────────────────────
   const [locations, setLocations] = useState([]);
+  const locationsRef = useRef(locations);
+  const [selectedLocationId, setSelectedLocationId] = useState('');
+  const [selectedRequirementId, setSelectedRequirementId] = useState('');
+  const [assignmentStartTime, setAssignmentStartTime] = useState('');
+  const [assignmentEndTime, setAssignmentEndTime] = useState('');
   const [candidates, setCandidates] = useState([]);
-  const [allVolunteers, setAllVolunteers] = useState([]);
   const [usersList, setUsersList] = useState([]);
   const [deploymentRuns, setDeploymentRuns] = useState([]);
   const [selectedReportRunId, setSelectedReportRunId] = useState('');
@@ -158,19 +195,15 @@ export default function AuthenticatedView() {
   const [loadingUsers, setLoadingUsers] = useState(false);
   const [loadingLocations, setLoadingLocations] = useState(true);
   const [loadingCandidates, setLoadingCandidates] = useState(true);
+  const [isGeneratingPlan, setIsGeneratingPlan] = useState(false);
+  const [assignmentDataVersion, setAssignmentDataVersion] = useState(0);
 
   // ── Volunteer profile ─────────────────────────────────────────────────────
   const [volunteerProfile, setVolunteerProfile] = useState({
     skills: [],
     languages: [],
-    availability: [],
     mobilityLevel: 'Medium',
     experienceYears: 0,
-    phone: '',
-    homeAddress: '',
-    deploymentStatus: 'AVAILABLE',
-    assignments: [],
-    matchedLocations: [],
   });
   const [newSkillInput, setNewSkillInput] = useState({ skill: '', proficiency: 3 });
   const [savingSkills, setSavingSkills] = useState(false);
@@ -182,29 +215,55 @@ export default function AuthenticatedView() {
 
   // ── UI helpers ─────────────────────────────────────────────────────────────
   const [toast, setToast] = useState(null);
-  const showToast = (message, type = 'success') => {
+  const showToast = useCallback((message, type = 'success') => {
     setToast({ message, type });
     setTimeout(() => setToast(null), 3500);
-  };
+  }, []);
 
   const [isLocationModalOpen, setIsLocationModalOpen] = useState(false);
   const [newLocationForm, setNewLocationForm] = useState({
     name: '',
     address: '',
     city: '',
-    date: new Date().toISOString().split('T')[0],
+    date: new Date().toISOString().slice(0, 10),
     shiftStart: '09:00',
     shiftEnd: '17:00',
     requiredSkills: '',
-    requiredSkillsList: ['Medical Advanced'],
+    requiredSkillsList: [],
     requiredVolunteers: 4,
     tier: 'Tier 2',
   });
+  const [availableSkills, setAvailableSkills] = useState([]);
+  const [loadingSkills, setLoadingSkills] = useState(false);
 
   // ── Role helpers ──────────────────────────────────────────────────────────
   const isAdmin = user?.role === 'admin';
   const isCoordinator = user?.role === 'coordinator' || isAdmin;
   const isVolunteer = user?.role === 'volunteer';
+
+  const handleOpenLocationModal = async () => {
+    setIsLocationModalOpen(true);
+    setLoadingSkills(true);
+    try {
+      const response = await getAllSkills();
+      setAvailableSkills(response?.data || []);
+    } catch (err) {
+      showToast(`Failed to load skills: ${err?.response?.data?.message || err.message}`, 'error');
+    } finally {
+      setLoadingSkills(false);
+    }
+  };
+
+  const handleAddCustomSkill = async (name) => {
+    const response = await createSkill(name);
+    const skillName = response?.data?.name || name;
+    setAvailableSkills((currentSkills) =>
+      currentSkills.some((skill) => skill.toLowerCase() === skillName.toLowerCase())
+        ? currentSkills
+        : [...currentSkills, skillName].sort((a, b) => a.localeCompare(b))
+    );
+    return skillName;
+  };
 
   // ── Main data-fetch effect ─────────────────────────────────────────────────
   useEffect(() => {
@@ -217,8 +276,22 @@ export default function AuthenticatedView() {
         const locRes = await getAllLocations();
         const dbLocations = locRes?.data || [];
         if (isMounted) {
-          const mapped = dbLocations.map((l) => mapDbLocation(l));
+          const mapped = dbLocations.map((l) => mapDbLocation(l, 0, false, ''));
           setLocations(mapped);
+          const firstLocation = mapped.find(
+            (location) =>
+              !['COMPLETED', 'CANCELLED'].includes(location.status) &&
+              location.requirements.some((requirement) => requirement.status !== 'COMPLETED')
+          );
+          const firstRequirement = firstLocation?.requirements.find(
+            (requirement) => requirement.status !== 'COMPLETED'
+          );
+          if (firstLocation) {
+            setSelectedLocationId((current) => current || firstLocation.id);
+            setSelectedRequirementId((current) => current || firstRequirement?._id || '');
+            setAssignmentStartTime((current) => current || firstRequirement?.startTime || firstLocation.shiftStart || '09:00');
+            setAssignmentEndTime((current) => current || firstRequirement?.endTime || firstLocation.shiftEnd || '17:00');
+          }
         }
       } catch (err) {
         console.error('Failed to load locations:', err);
@@ -226,50 +299,32 @@ export default function AuthenticatedView() {
         if (isMounted) setLoadingLocations(false);
       }
 
-      // 2 ── Volunteers: fetch ALL for Volunteers tab + count for metrics
+      // 2 ── Volunteers
       if (isAdmin || isCoordinator) {
         try {
+          setLoadingCandidates(true);
           const volRes = await getAllVolunteers();
           const dbVols = volRes?.data || [];
           if (isMounted) {
-            // Map all volunteers for the Volunteers tab display
-            const mappedAll = dbVols.map((v, i) => {
-              const volName = v.user?.fullName || `Volunteer ${i + 1}`;
-              const volSkills = (v.skills || []).map((s) => (s.skill || s.skillName || '').toUpperCase()).filter(Boolean);
-              const volLangs = (v.languages || []).map((l) => l.language || '').filter(Boolean);
-              const exp = v.experienceYears || 0;
-              const allTags = [...volSkills, ...volLangs].slice(0, 6);
-              const score = Math.min(99, Math.max(60, 70 + (v.skills?.length || 0) * 5 + exp));
-              const scoreColor = score >= 95 ? 'bg-[#10b981] text-white' : score >= 88 ? 'bg-[#06b6d4] text-white' : score >= 80 ? 'bg-[#3b82f6] text-white' : 'bg-[#f59e0b] text-white';
-              return {
-                id: v._id,
-                name: volName,
-                title: `${volSkills[0] || 'Trained Volunteer'} • ${exp}y Exp`,
-                matchScore: score,
-                scoreColor,
-                initials: volName.split(' ').map((w) => w[0]).join('').slice(0, 2).toUpperCase(),
-                skills: allTags.length > 0 ? allTags : ['VOLUNTEER'],
-                status: 'available',
-                rawData: v,
-              };
-            });
-            setAllVolunteers(mappedAll);
+            const mapped = dbVols.map((v, i) => mapDbVolunteer(v, i));
+
+            setCandidates(mapped);
+
             setMetrics((prev) => ({
               ...prev,
               totalVolunteers: dbVols.length,
-              pendingReviews: dbVols.length,
             }));
           }
         } catch (err) {
           console.error('Failed to load volunteers:', err);
+        } finally {
+          if (isMounted) setLoadingCandidates(false);
         }
-        // Candidates are loaded per-location via loadCandidatesForLocation
-        if (isMounted) setLoadingCandidates(false);
       } else {
         setLoadingCandidates(false);
       }
 
-      // 3 ── Admin: users + deployment runs
+      // 3 ── Admin: users
       if (isAdmin) {
         try {
           setLoadingUsers(true);
@@ -280,7 +335,10 @@ export default function AuthenticatedView() {
         } finally {
           if (isMounted) setLoadingUsers(false);
         }
+      }
 
+      // 4 ── Coordinator: deployment plans
+      if (isCoordinator) {
         try {
           if (isMounted) setLoadingReportRuns(true);
           const runsRes = await getDeploymentRuns();
@@ -295,23 +353,16 @@ export default function AuthenticatedView() {
         }
       }
 
-      // 4 ── Volunteer: own profile
+      // 5 ── Volunteer: own profile
       if (isVolunteer) {
         try {
           const profRes = await getMyProfile();
           if (isMounted && profRes?.data) {
-            // Map ALL profile fields including deploymentStatus, assignments, matchedLocations
             setVolunteerProfile({
               skills: profRes.data.skills || [],
               languages: profRes.data.languages || [],
-              availability: profRes.data.availability || [],
               mobilityLevel: profRes.data.mobilityLevel || 'Medium',
               experienceYears: profRes.data.experienceYears || 0,
-              phone: profRes.data.phone || '',
-              homeAddress: profRes.data.homeAddress || '',
-              deploymentStatus: profRes.data.deploymentStatus || 'AVAILABLE',
-              assignments: profRes.data.assignments || [],
-              matchedLocations: profRes.data.matchedLocations || [],
             });
           }
         } catch (_) { /* Ignore optional profile fetch failures. */ }
@@ -323,78 +374,80 @@ export default function AuthenticatedView() {
     return () => { isMounted = false; };
   }, [isAdmin, isCoordinator, isVolunteer]);
 
-  // ── Load skill-matched candidates for a specific location ──────────────────
-  const loadCandidatesForLocation = async (locationId) => {
-    if (!locationId) {
-      setCandidates([]);
-      setSelectedLocationId(null);
-      return;
-    }
-    setSelectedLocationId(locationId);
-    setLoadingCandidates(true);
-    try {
-      const res = await getLocationCandidates(locationId);
-      const data = res?.data;
-      if (data) {
-        const eligibleMapped = (data.eligible || []).map((c) => mapMatchedCandidate(c, 'eligible'));
-        const suitableMapped = (data.potentiallySuitable || []).map((c) => mapMatchedCandidate(c, 'suitable'));
-        const ineligibleMapped = (data.ineligible || []).map((c) => mapMatchedCandidate(c, 'ineligible'));
-        setCandidates([...eligibleMapped, ...suitableMapped, ...ineligibleMapped]);
-
-        // Sync location staffing metrics from backend
-        if (data.assignedCount !== undefined) {
-          setLocations((prev) =>
-            prev.map((loc) =>
-              loc.id === locationId
-                ? {
-                    ...loc,
-                    assignedCount: data.assignedCount,
-                    totalRequired: data.totalRequired || loc.totalRequired,
-                    isSiteFull: data.isSiteFull,
-                    coverage: data.assignedCount > 0 ? Math.min(100, Math.round((data.assignedCount / (data.totalRequired || 1)) * 100)) : 0,
-                    hasAlert: !data.isSiteFull,
-                  }
-                : loc
-            )
-          );
-        }
-      } else {
-        setCandidates([]);
-      }
-    } catch (err) {
-      console.error('Failed to load candidates for location:', err);
-      setCandidates([]);
-    } finally {
-      setLoadingCandidates(false);
-    }
-  };
-
-  // ── Auto-select first upcoming location and load its candidates ────────────
   useEffect(() => {
-    if (locations.length > 0 && !selectedLocationId) {
-      const firstRealLoc =
-        locations.find((l) => l.id && String(l.id).length === 24 && l.status !== 'COMPLETED') ||
-        locations.find((l) => l.id && String(l.id).length === 24);
-      if (firstRealLoc) {
-        loadCandidatesForLocation(firstRealLoc.id);
-      }
-    }
-  }, [locations.length]);
+    locationsRef.current = locations;
+  }, [locations]);
 
-  // ── Auto-run optimization once locations are loaded ───────────────────────
+  // Analyze the selected assignment only; unrelated tasks should not appear in its plan.
   useEffect(() => {
-    if (locations.length === 0 || !isCoordinator) return;
-    const realIds = locations.map((l) => l.id).filter((id) => id && String(id).length === 24);
-    if (realIds.length === 0) return;
+    if (!isCoordinator) return undefined;
 
-    previewMatching(realIds)
+    let active = true;
+    const selectedLocation = locationsRef.current.find(
+      (location) => String(location.id) === String(selectedLocationId)
+    );
+    const locationIsVisible =
+      selectedLocation &&
+      filterLocationsForView([selectedLocation], appliedFilters).length > 0;
+    const selectedRequirement = locationIsVisible
+      ? selectedLocation.requirements.find(
+          (requirement) => String(requirement._id) === String(selectedRequirementId)
+        )
+      : null;
+    const requiredCount = Math.max(
+      1,
+      Number(selectedRequirement?.requiredCount) || 1
+    );
+    const assignedCount = Number(selectedRequirement?.activeAssignedCount) || 0;
+
+    if (
+      !selectedLocation ||
+      !selectedRequirement ||
+      selectedRequirement.status === 'COMPLETED' ||
+      assignedCount >= requiredCount
+    ) {
+      setOptimizationResult(null);
+      setShowRecommendations(false);
+      setMetrics((prev) => ({ ...prev, activeSkillGaps: 0 }));
+      setIsUpdating(false);
+      return () => {
+        active = false;
+      };
+    }
+
+    setIsUpdating(true);
+    previewMatching([selectedLocation.id], selectedRequirement._id)
       .then((res) => {
         const data = res?.data;
-        if (!data) return;
+        if (!active || !data) return;
         setOptimizationResult(data);
+        setMetrics((prev) => ({
+          ...prev,
+          activeSkillGaps: data.stats?.totalGaps ?? data.detectedSkillGaps?.length ?? 0,
+        }));
+        setShowRecommendations(true);
       })
-      .catch(() => { });
-  }, [locations.length, isCoordinator]);
+      .catch((error) => {
+        if (active) {
+          console.error('Failed to refresh dashboard analysis:', error);
+          showToast(`Could not update dashboard analysis: ${error?.response?.data?.message || error.message}`, 'error');
+        }
+      })
+      .finally(() => {
+        if (active) setIsUpdating(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [
+    locations,
+    isCoordinator,
+    appliedFilters,
+    selectedLocationId,
+    selectedRequirementId,
+    showToast,
+  ]);
 
   // ── Admin: Toggle coordinator ──────────────────────────────────────────────
   const handleToggleCoordinator = async (targetUser) => {
@@ -431,24 +484,6 @@ export default function AuthenticatedView() {
     try {
       await updateMyProfile(volunteerProfile);
       showToast('Skills and profile saved to backend!');
-      // Re-fetch enriched profile so deploymentStatus/assignments stay accurate
-      try {
-        const profRes = await getMyProfile();
-        if (profRes?.data) {
-          setVolunteerProfile({
-            skills: profRes.data.skills || [],
-            languages: profRes.data.languages || [],
-            availability: profRes.data.availability || [],
-            mobilityLevel: profRes.data.mobilityLevel || 'Medium',
-            experienceYears: profRes.data.experienceYears || 0,
-            phone: profRes.data.phone || '',
-            homeAddress: profRes.data.homeAddress || '',
-            deploymentStatus: profRes.data.deploymentStatus || 'AVAILABLE',
-            assignments: profRes.data.assignments || [],
-            matchedLocations: profRes.data.matchedLocations || [],
-          });
-        }
-      } catch (_) {}
     } catch {
       try {
         await createVolunteerProfile(volunteerProfile);
@@ -461,242 +496,235 @@ export default function AuthenticatedView() {
     }
   };
 
-  // ── Optimization: Update View ─────────────────────────────────────────────
-  const handleUpdateView = async () => {
-    setIsUpdating(true);
+  // ── Apply dashboard filters and refresh analysis ───────────────────────────
+  const handleUpdateView = () => {
+    const filters = {
+      date: selectedDate,
+      region: selectedRegion,
+      shift: selectedShift,
+    };
+    const filteredLocations = filterLocationsForView(locations, filters);
+    const selectedLocationIsVisible = filteredLocations.some(
+      (location) => String(location.id) === String(selectedLocationId)
+    );
+
+    setAppliedFilters(filters);
     setShowRecommendations(false);
-    try {
-      const locIds = locations.map((l) => l.id).filter((id) => id && String(id).length === 24);
-      if (locIds.length === 0) {
-        showToast('No valid locations to analyze. Please add locations first.');
-        return;
-      }
+    if (!selectedLocationIsVisible) {
+      const firstLocation = filteredLocations[0];
+      const firstRequirement = firstLocation?.requirements.find(
+        (requirement) => requirement.status !== 'COMPLETED'
+      );
+      setSelectedLocationId(firstLocation?.id || '');
+      setSelectedRequirementId(firstRequirement?._id || '');
+      setAssignmentStartTime(firstRequirement?.startTime || firstLocation?.shiftStart || '');
+      setAssignmentEndTime(firstRequirement?.endTime || firstLocation?.shiftEnd || '');
+    }
 
-      const res = await previewMatching(locIds);
-      const data = res?.data;
-
-      if (data?.proposedAssignments) {
-        // Update location coverage & alerts from real engine output
-        setLocations((prev) =>
-          prev.map((loc) => {
-            const assigned = data.proposedAssignments.filter((a) => a.locationId === loc.id).length;
-            const required = loc.requirements.reduce((s, r) => s + (r.requiredCount || 1), 0) || 1;
-            const pct = Math.min(100, Math.round((assigned / required) * 100));
-            const gaps = data.detectedSkillGaps?.filter((g) => g.locationId === loc.id) || [];
-            const hasAlert = gaps.length > 0;
-            const alertMsg = gaps.map((g) => `Critical shortage: ${g.requiredSkill}. Short ${g.shortage} volunteer(s).`).join(' ');
-            return { ...loc, coverage: pct, hasAlert, alertMessage: alertMsg };
-          })
-        );
-
-        // Update candidate statuses from real assignments
-        setCandidates((prev) =>
-          prev.map((c) => {
-            const a = data.proposedAssignments.find((x) => x.volunteerId === c.id);
-            if (a) return { ...c, status: 'assigned', assignedTo: a.locationId, matchScore: Math.round((a.matchScore || 0.8) * 100) };
-            return { ...c, status: 'available', assignedTo: null };
-          })
-        );
-
-        setOptimizationResult(data);
-      }
-
-      if (data?.stats) {
-        setMetrics((prev) => ({
-          ...prev,
-          staffingCoverage: Math.round(data.stats.globalCoverageRate || prev.staffingCoverage),
-          activeSkillGaps: data.stats.totalGaps ?? prev.activeSkillGaps,
-          totalVolunteers: Math.max(prev.totalVolunteers, data.stats.totalAssigned || 0),
-        }));
-      }
-
-      setShowRecommendations(true);
-      showToast(`Optimization engine ran across ${locIds.length} site(s). Skill-gap analysis updated.`);
-
-      // Refresh candidates if a location is selected
-      if (selectedLocationId) {
-        loadCandidatesForLocation(selectedLocationId);
-      }
-    } catch (e) {
-      showToast(`Optimization error: ${e?.response?.data?.message || e.message}`, 'error');
-    } finally {
-      setIsUpdating(false);
+    if (filteredLocations.length === 0) {
+      showToast('No locations match the selected date, region, and shift.', 'error');
     }
   };
 
   // ── Manual assign candidate ────────────────────────────────────────────────
-  const handleAssignCandidate = async (candidateId, locationId) => {
-    const candidate = candidates.find((c) => c.id === candidateId);
-    if (!candidate) return;
-
-    // Verify candidate is eligible
-    if (candidate.type !== 'eligible') {
-      showToast('Cannot assign: volunteer does not meet all mandatory skill requirements.', 'error');
-      return;
-    }
-    if (candidate.isDoubleBooked) {
-      showToast(`Cannot assign: ${candidate.doubleBookedDetails || 'Volunteer has a conflicting deployment at another site.'}`, 'error');
-      return;
-    }
-    if (candidate.isAlreadyAssigned) {
-      showToast('Cannot assign: volunteer is already assigned to this location.', 'error');
-      return;
-    }
-
-    // Check capacity
-    const targetLoc = locations.find((l) => l.id === locationId);
-    if (targetLoc && targetLoc.isSiteFull) {
-      showToast(`Cannot assign: site is already at full capacity (${targetLoc.assignedCount}/${targetLoc.totalRequired} volunteers).`, 'error');
-      return;
-    }
-
-    try {
-      // 1. Call backend to persist assignment in MongoDB
-      const res = await assignVolunteer({
-        volunteerId: candidateId,
-        locationId,
-        requirementId: candidate.matchingSkills?.[0]?.requirementId || null,
-        task: candidate.matchingSkills?.[0]?.skill || 'Disaster Response Support',
+  const handleAssignCandidate = (candidateId, locationId, durationDays, allowAvailabilityOverride) => {
+    return assignVolunteerToRequirement({
+      volunteerId: candidateId,
+      locationId,
+      requirementId: selectedRequirementId,
+      startTime: assignmentStartTime,
+      endTime: assignmentEndTime,
+      durationDays,
+      allowAvailabilityOverride,
+    })
+      .then(() => {
+        showToast('Volunteer assigned successfully.');
+        return true;
+      })
+      .catch((error) => {
+        showToast(`Failed to assign volunteer: ${error?.response?.data?.message || error.message}`, 'error');
+        return false;
       });
+  };
 
-      // 2. Update local UI state
-      setCandidates((prev) =>
-        prev.map((c) =>
-          c.id === candidateId
-            ? { ...c, status: 'assigned', isAlreadyAssigned: true, assignedTo: locationId }
-            : c
-        )
-      );
-
-      setLocations((prev) =>
-        prev.map((loc) => {
-          if (loc.id !== locationId) return loc;
-          const newAssigned = (loc.assignedCount || 0) + 1;
-          const totalReq = loc.totalRequired || loc.requirements.reduce((s, r) => s + (r.requiredCount || 1), 0) || 1;
-          const newCov = Math.min(100, Math.round((newAssigned / totalReq) * 100));
-          const isFull = newAssigned >= totalReq;
-          return {
-            ...loc,
-            assignedCount: newAssigned,
-            coverage: newCov,
-            isSiteFull: isFull,
-            hasAlert: !isFull,
-            alertMessage: isFull ? '' : `Staffing needed: ${newAssigned}/${totalReq} assigned.`,
-          };
-        })
-      );
-
-      setMetrics((prev) => ({
-        ...prev,
-        staffingCoverage: Math.min(100, prev.staffingCoverage + 5),
-        activeSkillGaps: Math.max(0, prev.activeSkillGaps - 1),
-      }));
-
-      showToast(`Volunteer ${candidate.name} successfully assigned and saved to MongoDB!`);
-
-      // 3. Refresh candidates from backend so updated DB state is reflected
-      await loadCandidatesForLocation(locationId);
-
-      // 4. Re-run optimization engine so skill gaps & stats reflect the new assignment
-      try {
-        const allLocIds = locations.map((l) => l.id).filter((id) => id && String(id).length === 24);
-        if (allLocIds.length > 0) {
-          const optRes = await previewMatching(allLocIds);
-          const optData = optRes?.data;
-          if (optData) {
-            setOptimizationResult(optData);
-            setShowRecommendations(true);
-            // Also sync location coverage from real engine output
-            if (optData.proposedAssignments) {
-              setLocations((prev) =>
-                prev.map((loc) => {
-                  const assigned = optData.proposedAssignments.filter((a) => a.locationId === loc.id).length;
-                  const required = loc.requirements.reduce((s, r) => s + (r.requiredCount || 1), 0) || 1;
-                  const pct = Math.min(100, Math.round((assigned / required) * 100));
-                  const gaps = (optData.detectedSkillGaps || []).filter((g) => g.locationId === loc.id);
-                  return { ...loc, coverage: pct, hasAlert: gaps.length > 0 };
-                })
-              );
-            }
-            if (optData.stats) {
-              setMetrics((prev) => ({
-                ...prev,
-                staffingCoverage: Math.round(optData.stats.globalCoverageRate || prev.staffingCoverage),
-                activeSkillGaps: optData.stats.totalGaps ?? prev.activeSkillGaps,
-              }));
-            }
-          }
-        }
-      } catch (_) { /* Non-fatal: optimization refresh failed silently */ }
-    } catch (err) {
-      console.error('Assignment error:', err);
-      showToast(err?.response?.data?.message || 'Failed to assign candidate.', 'error');
+  const handleDeassignVolunteer = async (assignmentId) => {
+    try {
+      await deassignVolunteer(assignmentId);
+      showToast('Volunteer deassigned.');
+      return true;
+    } catch (error) {
+      showToast(`Failed to deassign volunteer: ${error?.response?.data?.message || error.message}`, 'error');
+      return false;
     }
   };
 
-  // ── Auto-assign candidate(s) with best matching percentage ─────────────────
-  const handleAssignBestMatches = async (locationId) => {
-    const locId = locationId || selectedLocationId || locations[0]?.id;
-    if (!locId) return;
-
+  const handleCompleteRequirement = async (locationId, requirementId) => {
     try {
-      const res = await assignBestCandidates(locId);
-      showToast(res.message || 'Assigned candidate(s) with best matching percentage!');
-      await loadCandidatesForLocation(locId);
-
-      // Refresh locations from backend to get updated counts
-      const locRes = await getAllLocations();
-      if (locRes?.data) {
-        setLocations(locRes.data.map((l) => mapDbLocation(l)));
-      }
-
-      // Re-run optimization engine so skill gaps & stats stay fresh
-      try {
-        const allLocIds = locations.map((l) => l.id).filter((id) => id && String(id).length === 24);
-        if (allLocIds.length > 0) {
-          const optRes = await previewMatching(allLocIds);
-          const optData = optRes?.data;
-          if (optData) {
-            setOptimizationResult(optData);
-            setShowRecommendations(true);
-            if (optData.stats) {
-              setMetrics((prev) => ({
-                ...prev,
-                staffingCoverage: Math.round(optData.stats.globalCoverageRate || prev.staffingCoverage),
-                activeSkillGaps: optData.stats.totalGaps ?? prev.activeSkillGaps,
-              }));
-            }
-          }
-        }
-      } catch (_) { /* Non-fatal */ }
-    } catch (err) {
-      console.error('Assign best matches error:', err);
-      showToast(err?.response?.data?.message || 'Failed to auto-assign best candidates.', 'error');
+      await completeAssignmentRequirement(locationId, requirementId);
+      setOptimizationResult(null);
+      setShowRecommendations(false);
+      const location = locations.find((item) => item.id === locationId);
+      const nextRequirement = location && !['COMPLETED', 'CANCELLED'].includes(location.status)
+        ? location.requirements.find(
+            (requirement) =>
+              String(requirement._id) !== String(requirementId) &&
+              requirement.status !== 'COMPLETED'
+          )
+        : null;
+      setLocations((currentLocations) =>
+        currentLocations.map((location) =>
+          location.id === locationId
+            ? {
+                ...location,
+                requirements: location.requirements.map((requirement) =>
+                  String(requirement._id) === String(requirementId)
+                    ? { ...requirement, status: 'COMPLETED' }
+                    : requirement
+                ),
+              }
+            : location
+        )
+      );
+      setSelectedRequirementId(nextRequirement?._id || '');
+      setAssignmentStartTime(nextRequirement?.startTime || location?.shiftStart || '');
+      setAssignmentEndTime(nextRequirement?.endTime || location?.shiftEnd || '');
+      showToast('Assignment marked as completed.');
+      return true;
+    } catch (error) {
+      showToast(`Failed to complete assignment: ${error?.response?.data?.message || error.message}`, 'error');
+      return false;
     }
+  };
+
+  const handleUpdateRequiredCount = async (locationId, requirementId, requiredCount) => {
+    try {
+      await updateRequirement(locationId, requirementId, { requiredCount });
+      setLocations((currentLocations) =>
+        currentLocations.map((location) =>
+          location.id === locationId
+            ? {
+                ...location,
+                requirements: location.requirements.map((requirement) =>
+                  String(requirement._id) === String(requirementId)
+                    ? { ...requirement, requiredCount }
+                    : requirement
+                ),
+              }
+            : location
+        )
+      );
+      setOptimizationResult(null);
+      setShowRecommendations(false);
+      showToast(`Volunteer target updated to ${requiredCount}.`);
+      return true;
+    } catch (error) {
+      showToast(`Failed to update volunteer target: ${error?.response?.data?.message || error.message}`, 'error');
+      return false;
+    }
+  };
+
+  const handleUpdateAssignmentProgress = useCallback(
+    (locationId, requirementId, assignedCount) => {
+      const count = Math.max(0, Number(assignedCount) || 0);
+      setLocations((currentLocations) =>
+        currentLocations.map((location) => {
+          if (location.id !== locationId) return location;
+          const requirement = location.requirements.find(
+            (item) => String(item._id) === String(requirementId)
+          );
+          if (requirement?.activeAssignedCount === count) return location;
+          return {
+            ...location,
+            requirements: location.requirements.map((item) =>
+              String(item._id) === String(requirementId)
+                ? { ...item, activeAssignedCount: count }
+                : item
+            ),
+          };
+        })
+      );
+    },
+    []
+  );
+
+  const handleSelectLocation = (location) => {
+    const requirement = location.requirements.find((item) => item.status !== 'COMPLETED');
+    setOptimizationResult(null);
+    setShowRecommendations(false);
+    setSelectedLocationId(location.id);
+    setSelectedRequirementId(requirement?._id || '');
+    setAssignmentStartTime(requirement?.startTime || location.shiftStart || '09:00');
+    setAssignmentEndTime(requirement?.endTime || location.shiftEnd || '17:00');
+  };
+
+  const handleSelectRequirement = (location, requirement) => {
+    setOptimizationResult(null);
+    setShowRecommendations(false);
+    setSelectedLocationId(location.id);
+    setSelectedRequirementId(requirement._id);
+    setAssignmentStartTime(requirement.startTime || location.shiftStart || '09:00');
+    setAssignmentEndTime(requirement.endTime || location.shiftEnd || '17:00');
   };
 
   // ── Auto-resolve all skill gaps via backend deployment plan ───────────────
   const handleAutoFillSkillGap = async () => {
-    try {
-      const locIds = locations.map((l) => l.id).filter((id) => id && String(id).length === 24);
-      if (locIds.length === 0) { showToast('No locations to generate plan for.'); return; }
+    const selectedLocation = locations.find(
+      (location) => String(location.id) === String(selectedLocationId)
+    );
+    const selectedRequirement = selectedLocation?.requirements.find(
+      (requirement) => String(requirement._id) === String(selectedRequirementId)
+    );
+    if (!selectedLocation || !selectedRequirement) {
+      showToast('Select an active assignment before generating a deployment plan.', 'error');
+      return;
+    }
 
+    if (selectedRequirement.status === 'COMPLETED') {
+      showToast('This assignment is already complete.', 'error');
+      return;
+    }
+
+    try {
+      setIsGeneratingPlan(true);
       const res = await generateDeploymentPlan({
-        locationIds: locIds,
-        title: `Auto-Resolve Plan ${new Date().toLocaleDateString()}`,
-        targetDate: new Date().toISOString(),
+        locationIds: [selectedLocation.id],
+        requirementId: selectedRequirement._id,
+        confirmImmediately: true,
+        title: `Deployment Plan - ${selectedLocation.name} - ${selectedRequirement.task}`,
+        targetDate: selectedLocation.rawData?.date || selectedLocation.date,
       });
-      const run = res?.data;
-      if (run) {
-        setDeploymentRuns((prev) => [run, ...prev]);
-        showToast('Deployment plan generated and saved to MongoDB!');
+      const result = res?.data;
+      const run = result?.run || result;
+      if (run?._id) {
+        setDeploymentRuns((prev) => [run, ...prev.filter((item) => item._id !== run._id)]);
+        showToast(
+          result?.assignments?.length
+            ? `Plan generated and ${result.assignments.length} volunteer(s) assigned.`
+            : 'Plan generated; no additional eligible volunteers were available.'
+        );
       }
 
-      // Set all locations to fully staffed after confirmed plan
-      setLocations((prev) => prev.map((loc) => ({ ...loc, coverage: 100, hasAlert: false, alertMessage: '' })));
-      setMetrics((prev) => ({ ...prev, activeSkillGaps: 0, staffingCoverage: 100 }));
+      const locationsResponse = await getAllLocations();
+      const gaps = result?.skillGaps || [];
+      setLocations((locationsResponse?.data || []).map((location) => {
+        const mappedLocation = mapDbLocation(location);
+        const locationGaps = gaps.filter(
+          (gap) => String(gap.location?._id || gap.location) === String(mappedLocation.id)
+        );
+        return {
+          ...mappedLocation,
+          hasAlert: locationGaps.length > 0,
+          alertMessage: locationGaps
+            .map((gap) => `Critical shortage: ${gap.requiredSkill}. Short ${gap.shortage} volunteer(s).`)
+            .join(' '),
+        };
+      }));
+      setMetrics((prev) => ({ ...prev, activeSkillGaps: gaps.length }));
+      setAssignmentDataVersion((version) => version + 1);
     } catch (e) {
       showToast(`Plan generation error: ${e?.response?.data?.message || e.message}`, 'error');
+    } finally {
+      setIsGeneratingPlan(false);
     }
   };
 
@@ -705,32 +733,25 @@ export default function AuthenticatedView() {
     e.preventDefault();
     if (!newLocationForm.name) return;
 
-    // Combine chip list + any un-submitted text in input (comma-separated)
-    const pendingParts = (newLocationForm.requiredSkills || '')
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean);
     const skillsToSubmit = [...(newLocationForm.requiredSkillsList || [])];
-    for (const part of pendingParts) {
-      if (!skillsToSubmit.some((s) => s.toLowerCase() === part.toLowerCase())) {
-        skillsToSubmit.push(part);
+    for (const part of (newLocationForm.requiredSkills || '').split(',')) {
+      const skill = part.trim();
+      if (skill && !skillsToSubmit.some((existing) => existing.toLowerCase() === skill.toLowerCase())) {
+        skillsToSubmit.push(skill);
       }
     }
-
     if (skillsToSubmit.length === 0) {
       showToast('Please add at least one required skill.', 'error');
       return;
     }
 
-    // Distribute needed volunteers across all added skills (each >= 1)
-    const totalVols = Math.max(1, Number(newLocationForm.requiredVolunteers) || 1);
-    const skillCount = skillsToSubmit.length;
-    const baseCount = Math.floor(totalVols / skillCount);
-    const remainder = totalVols % skillCount;
-    const requirementsPayload = skillsToSubmit.map((skillName, idx) => ({
-      task: `${skillName} Support`,
-      requiredSkill: skillName,
-      requiredCount: Math.max(1, baseCount + (idx < remainder ? 1 : 0)),
+    const totalVolunteers = Math.max(1, Number(newLocationForm.requiredVolunteers) || 1);
+    const baseCount = Math.floor(totalVolunteers / skillsToSubmit.length);
+    const remainder = totalVolunteers % skillsToSubmit.length;
+    const requirements = skillsToSubmit.map((skill, index) => ({
+      task: `${skill} Support`,
+      requiredSkill: skill,
+      requiredCount: Math.max(1, baseCount + (index < remainder ? 1 : 0)),
       isSafetyCritical: newLocationForm.tier === 'Tier 3',
       minProficiency: 3,
     }));
@@ -740,16 +761,16 @@ export default function AuthenticatedView() {
         name: newLocationForm.name,
         address: newLocationForm.address || newLocationForm.city || 'Community Center',
         city: newLocationForm.city || 'Unknown City',
-        date: newLocationForm.date ? new Date(newLocationForm.date).toISOString() : new Date().toISOString(),
-        shiftStart: newLocationForm.shiftStart || '09:00',
-        shiftEnd: newLocationForm.shiftEnd || '17:00',
-        requirements: requirementsPayload,
+        date: newLocationForm.date,
+        shiftStart: newLocationForm.shiftStart,
+        shiftEnd: newLocationForm.shiftEnd,
+        requirements,
       });
       const newLoc = mapDbLocation(
-        created?.data || { _id: Date.now().toString(), ...newLocationForm, requirements: requirementsPayload },
+        created?.data || { _id: Date.now().toString(), ...newLocationForm, requirements },
         0,
         true,
-        `Need ${totalVols} volunteer(s) with ${skillsToSubmit.join(', ')}.`
+        `Need ${totalVolunteers} volunteer(s) with ${skillsToSubmit.join(', ')}.`
       );
       setLocations((prev) => [newLoc, ...prev]);
       setIsLocationModalOpen(false);
@@ -757,11 +778,11 @@ export default function AuthenticatedView() {
         name: '',
         address: '',
         city: '',
-        date: new Date().toISOString().split('T')[0],
+        date: new Date().toISOString().slice(0, 10),
         shiftStart: '09:00',
         shiftEnd: '17:00',
         requiredSkills: '',
-        requiredSkillsList: ['Medical Advanced'],
+        requiredSkillsList: [],
         requiredVolunteers: 4,
         tier: 'Tier 2',
       });
@@ -792,43 +813,91 @@ export default function AuthenticatedView() {
 
   if (!user) return null;
 
+  const viewLocations = filterLocationsForView(locations, appliedFilters);
+  const viewMetrics = {
+    ...metrics,
+    staffingCoverage: calculateStaffingCoverage(viewLocations),
+  };
+  const regionOptions = [...new Set(
+    locations.map((location) => location.city).filter(Boolean)
+  )].sort((left, right) => left.localeCompare(right));
+  const selectedAnalysisLocation = viewLocations.find(
+    (location) => String(location.id) === String(selectedLocationId)
+  );
+  const selectedAnalysisRequirement = selectedAnalysisLocation?.requirements.find(
+    (requirement) => String(requirement._id) === String(selectedRequirementId)
+  );
+  const visibleLocationIds = new Set(viewLocations.map((location) => String(location.id)));
+  const pendingPlans = deploymentRuns.filter((run) =>
+    (run.run?.status || run.status) === 'PROPOSED' &&
+    (run.locations || []).some((location) => {
+      const locationId = typeof location === 'object'
+        ? location._id || location.id
+        : location;
+      return visibleLocationIds.has(String(locationId));
+    })
+  ).length;
 
   const dashboardProps = {
-    allVolunteers, candidateFilter, candidates, deploymentRuns, handleAddSkill, handleAssignCandidate,
-    handleRemoveSkill, handleSaveVolunteerProfile, handleToggleCoordinator, isCoordinator,
-    loadingCandidates, loadingLocations, loadingUsers, locations, newSkillInput, savingSkills,
-    setActiveTab, setCandidateFilter, setIsLocationModalOpen, setNewSkillInput, showToast,
-    usersList, volunteerProfile, isAdmin, isVolunteer,
-    selectedLocationId, setSelectedLocationId, loadCandidatesForLocation,
-    handleAssignBestMatches,
+    candidateFilter, candidates, deploymentRuns, handleAddSkill, handleAssignCandidate,
+    handleCompleteRequirement, handleDeassignVolunteer, handleRemoveSkill, handleUpdateRequiredCount,
+    handleUpdateAssignmentProgress,
+    handleSaveVolunteerProfile, handleSelectLocation, handleSelectRequirement, handleToggleCoordinator, isCoordinator,
+    loadingCandidates, loadingLocations, loadingUsers, locations: viewLocations, newSkillInput, savingSkills,
+    assignmentDataVersion,
+    setActiveTab, setCandidateFilter, setIsLocationModalOpen: handleOpenLocationModal, setNewSkillInput, showToast,
+    selectedLocationId, selectedRequirementId, assignmentStartTime, assignmentEndTime,
+    setAssignmentStartTime, setAssignmentEndTime, usersList, volunteerProfile, isAdmin, isVolunteer
   };
   const sidebarProps = { activeTab, setActiveTab, isAdmin, isCoordinator, isVolunteer, user, logout, navigate };
-  const headerProps = { activeTab, user, isAdmin, isCoordinator, selectedDate, selectedRegion, setSelectedRegion, selectedShift, setSelectedShift, handleUpdateView, isUpdating };
-
-  const selectedLocation = selectedLocationId
-    ? locations.find((l) => l.id === selectedLocationId)
-    : null;
-
-  const activeMetrics = selectedLocation
-    ? {
-        totalVolunteers: candidates.filter((c) => c.type === 'eligible' || c.isAlreadyAssigned).length,
-        staffingCoverage: selectedLocation.coverage ?? 0,
-        activeSkillGaps: Math.max(0, (selectedLocation.totalRequired || 0) - (selectedLocation.assignedCount || 0)),
-        pendingReviews: candidates.filter((c) => c.type === 'suitable').length,
-      }
-    : metrics;
+  const headerProps = {
+    activeTab,
+    user,
+    isAdmin,
+    isCoordinator,
+    selectedDate,
+    setSelectedDate,
+    selectedRegion,
+    setSelectedRegion,
+    regionOptions,
+    selectedShift,
+    setSelectedShift,
+    handleUpdateView,
+    isUpdating,
+  };
 
   return (
     <DashboardLayout sidebarProps={sidebarProps} headerProps={headerProps} toast={toast}>
-      <MetricsCards metrics={activeMetrics} />
-      <OptimizationResults showRecommendations={showRecommendations} optimizationResult={optimizationResult} locations={locations} candidates={candidates} handleAutoFillSkillGap={handleAutoFillSkillGap} selectedLocationId={selectedLocationId} handleUpdateView={handleUpdateView} isUpdating={isUpdating} />
+      <MetricsCards metrics={viewMetrics} pendingPlans={pendingPlans} />
+      <OptimizationResults
+        showRecommendations={showRecommendations}
+        optimizationResult={optimizationResult}
+        candidates={candidates}
+        handleAutoFillSkillGap={handleAutoFillSkillGap}
+        selectedAssignmentTitle={selectedAnalysisRequirement?.task}
+        canGeneratePlan={Boolean(
+          selectedAnalysisLocation &&
+          selectedAnalysisRequirement &&
+          selectedAnalysisRequirement.status !== 'COMPLETED'
+        )}
+        isGeneratingPlan={isGeneratingPlan}
+      />
       {activeTab === 'planner' && <PlannerTab {...dashboardProps} />}
       {activeTab === 'admin' && <AdminTab {...dashboardProps} />}
       {activeTab === 'my_portal' && <VolunteerProfileTab {...dashboardProps} />}
       {activeTab === 'locations' && <LocationsTab {...dashboardProps} />}
       {activeTab === 'volunteers' && <VolunteersTab {...dashboardProps} />}
       {activeTab === 'reports' && <ReportsTab deploymentRuns={deploymentRuns} selectedRunId={selectedReportRunId} onRunChange={setSelectedReportRunId} onExport={handleExport} exportingFormat={exportingFormat} loadingRuns={loadingReportRuns} />}
-      <CreateLocationModal isOpen={isLocationModalOpen} onClose={() => setIsLocationModalOpen(false)} newLocationForm={newLocationForm} setNewLocationForm={setNewLocationForm} handleCreateLocation={handleCreateLocation} />
+      <CreateLocationModal
+        isOpen={isLocationModalOpen}
+        onClose={() => setIsLocationModalOpen(false)}
+        newLocationForm={newLocationForm}
+        setNewLocationForm={setNewLocationForm}
+        handleCreateLocation={handleCreateLocation}
+        availableSkills={availableSkills}
+        loadingSkills={loadingSkills}
+        onAddCustomSkill={handleAddCustomSkill}
+      />
     </DashboardLayout>
   );
 }
