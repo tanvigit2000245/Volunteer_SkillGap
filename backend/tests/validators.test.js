@@ -127,6 +127,28 @@ test("validateLocation: requires name, date, shiftStart, and shiftEnd on POST", 
   assert.strictEqual(result.nextCalled, false);
 });
 
+test("validateLocation: rejects fractional volunteer headcounts", () => {
+  const { req, res, next, getResponse } = createMockReqRes({
+    name: "Shelter A",
+    date: "2026-12-01",
+    shiftStart: "09:00",
+    shiftEnd: "17:00",
+    requirements: [
+      {
+        task: "Teaching",
+        requiredSkill: "Teaching",
+        requiredCount: 1.5,
+      },
+    ],
+  });
+
+  validateLocation(req, res, next);
+  const result = getResponse();
+  assert.strictEqual(result.status, 400);
+  assert.match(result.json.message, /whole-number requiredCount/);
+  assert.strictEqual(result.nextCalled, false);
+});
+
 test("validateSkill: rejects a blank skill name", () => {
   const { req, res, next, getResponse } = createMockReqRes({ name: "  " });
 

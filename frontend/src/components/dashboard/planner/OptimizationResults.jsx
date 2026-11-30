@@ -11,9 +11,11 @@ import {
 const OptimizationResults = ({
   showRecommendations,
   optimizationResult,
-  locations,
   candidates,
+  selectedAssignmentTitle,
   handleAutoFillSkillGap,
+  canGeneratePlan,
+  isGeneratingPlan,
 }) => {
   if (!showRecommendations || !optimizationResult) {
     return null;
@@ -41,7 +43,9 @@ const OptimizationResults = ({
             </h3>
 
             <p className="text-xs text-indigo-200">
-              Analyzed {locations.length} site(s) ·{' '}
+              {selectedAssignmentTitle
+                ? `Analyzed assignment: ${selectedAssignmentTitle} · `
+                : 'Analyzed selected assignment · '}
               {stats.totalAssigned || 0} volunteer(s) assigned ·{' '}
               {stats.totalGaps || 0} gap(s) detected
             </p>
@@ -50,10 +54,11 @@ const OptimizationResults = ({
 
         <button
           onClick={handleAutoFillSkillGap}
-          className="px-5 py-2.5 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-600 hover:to-teal-600 text-white font-extrabold text-xs shadow-lg shadow-teal-500/20 transition-all flex items-center gap-2 shrink-0 active:scale-95"
+          disabled={!canGeneratePlan || isGeneratingPlan}
+          className="px-5 py-2.5 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-600 hover:to-teal-600 text-white font-extrabold text-xs shadow-lg shadow-teal-500/20 transition-all flex items-center gap-2 shrink-0 active:scale-95 disabled:cursor-not-allowed disabled:opacity-60"
         >
-          <CheckCircle2 size={16} />
-          <span>Generate Deployment Plan</span>
+          {isGeneratingPlan ? <Cpu size={16} className="animate-spin" /> : <CheckCircle2 size={16} />}
+          <span>{isGeneratingPlan ? 'Generating…' : 'Generate Plan for Selected Assignment'}</span>
         </button>
       </div>
 
@@ -99,7 +104,10 @@ const OptimizationResults = ({
                   {candidate?.name || assignment.volunteerId?.slice(-6)}
                 </strong>
                 {' '}→ {assignment.task} (
-                {Math.round((assignment.matchScore || 0) * 100)}%)
+                {Math.round(assignment.matchScore || 0)}%)
+                {assignment.availabilityOverride && (
+                  <span className="text-amber-300"> · availability override</span>
+                )}
               </div>
             );
           })}

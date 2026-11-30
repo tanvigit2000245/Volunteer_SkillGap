@@ -1,10 +1,35 @@
 import Location from "../models/Location.js";
+import Assignment from "../models/Assignment.js";
+import { expirePastAssignments } from "./assignment.service.js";
 
 /**
  * Create a new service location with optional operational requirements
  */
 export const createLocation = async (data) => {
   return Location.create(data);
+};
+
+export const withActiveAssignmentCounts = (locations, assignments) => {
+  const counts = new Map();
+  for (const assignment of assignments) {
+    if (!assignment.location || !assignment.requirementId) continue;
+    const key = `${assignment.location.toString()}:${assignment.requirementId.toString()}`;
+    counts.set(key, (counts.get(key) || 0) + 1);
+  }
+
+  return locations.map((location) => {
+    const data = typeof location.toObject === "function" ? location.toObject() : location;
+    return {
+      ...data,
+      requirements: (data.requirements || []).map((requirement) => {
+        const key = `${location._id || location.id}:${requirement._id}`;
+        return {
+          ...requirement,
+          activeAssignedCount: counts.get(key) || 0,
+        };
+      }),
+    };
+  });
 };
 
 /**
@@ -34,6 +59,7 @@ export const getAllLocations = async (query = {}) => {
   const limitNum = Math.min(100, Math.max(1, parseInt(limit, 10) || 20));
   const skip = (pageNum - 1) * limitNum;
 
+  await expirePastAssignments();
   const [locations, total] = await Promise.all([
     Location.find(filter)
       .sort({ date: 1, shiftStart: 1 })
@@ -41,9 +67,15 @@ export const getAllLocations = async (query = {}) => {
       .limit(limitNum),
     Location.countDocuments(filter),
   ]);
+  const assignments = locations.length > 0
+    ? await Assignment.find({
+        location: { $in: locations.map((location) => location._id) },
+        status: { $in: ["PROPOSED", "CONFIRMED"] },
+      }).select("location requirementId").lean()
+    : [];
 
   return {
-    locations,
+    locations: withActiveAssignmentCounts(locations, assignments),
     pagination: {
       total,
       page: pageNum,
@@ -108,7 +140,33 @@ export const updateRequirement = async (locationId, requirementId, updateData) =
     throw error;
   }
 
-  Object.assign(reqDoc, updateData);
+  const updates = { ...updateData };
+  if (updates.requiredCount !== undefined) {
+    if (!Number.isInteger(updates.requiredCount) || updates.requiredCount < 1) {
+      const error = new Error("requiredCount must be a whole number greater than zero.");
+      error.statusCode = 400;
+      throw error;
+    }
+    if (reqDoc.status === "COMPLETED") {
+      const error = new Error("Completed assignments cannot be changed.");
+      error.statusCode = 409;
+      throw error;
+    }
+
+    await expirePastAssignments();
+    const activeAssignments = await Assignment.find({
+      location: locationId,
+      requirementId,
+      status: { $in: ["PROPOSED", "CONFIRMED"] },
+    }).select("expiresAt");
+    if (updates.requiredCount < activeAssignments.length) {
+      const error = new Error("Required volunteer count cannot be lower than the active assignments.");
+      error.statusCode = 409;
+      throw error;
+    }
+  }
+
+  Object.assign(reqDoc, updates);
   await location.save();
   return location;
 };

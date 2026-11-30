@@ -159,13 +159,13 @@ class TestVolunteerOptimizationSolver(unittest.TestCase):
             availability=[AvailabilitySlot(date=self.sample_date, startTime="09:00", endTime="15:00")],
         )
 
-        # Vol 2: has Pediatrics level 4, but unavailable time
+        # Vol 2: has Pediatrics but fails availability and mobility constraints.
         vol_conflicted = VolunteerData(
             id="vol-busy",
             fullName="Busy Doctor",
             skills=[VolunteerSkill(skill="Pediatrics", proficiency=5)],
             languages=[VolunteerLanguage(language="Spanish", fluency="FLUENT")],
-            mobilityLevel="High",
+            mobilityLevel="Low",
             availability=[AvailabilitySlot(date=self.sample_date, startTime="15:00", endTime="20:00")],
         )
 
@@ -182,6 +182,188 @@ class TestVolunteerOptimizationSolver(unittest.TestCase):
         self.assertIn("AVAILABILITY_SHIFT_CONFLICT", gap.explanation.reasonCodes)
         self.assertEqual(gap.explanation.metrics.belowProficiencyCount, 1)
         self.assertEqual(gap.explanation.metrics.shiftUnavailableCount, 1)
+
+    def test_requirement_specific_work_window(self):
+        requirement = RequirementData(
+            id="req-window",
+            task="Morning First Aid",
+            requiredSkill="First Aid",
+            startTime="10:00",
+            endTime="12:00",
+            requiredCount=1,
+        )
+        location = LocationData(
+            id="loc-window",
+            name="Community Centre",
+            date=self.sample_date,
+            shiftStart="09:00",
+            shiftEnd="17:00",
+            requirements=[requirement],
+        )
+        volunteer = VolunteerData(
+            id="vol-window",
+            fullName="Available Volunteer",
+            skills=[VolunteerSkill(skill="First Aid", proficiency=4)],
+            availability=[
+                AvailabilitySlot(
+                    date=self.sample_date,
+                    startTime="10:00",
+                    endTime="12:00",
+                )
+            ],
+        )
+
+        response = solve_global_assignment(
+            OptimizationRequest(locations=[location], volunteers=[volunteer])
+        )
+
+        self.assertEqual(len(response.proposedAssignments), 1)
+        self.assertEqual(response.proposedAssignments[0].volunteerId, "vol-window")
+
+    def test_availability_only_conflict_can_be_assigned_with_override(self):
+        requirement = RequirementData(
+            id="req-override",
+            task="Teaching Support",
+            requiredSkill="Teaching",
+            requiredCount=1,
+        )
+        location = LocationData(
+            id="loc-override",
+            name="Community Centre",
+            date=self.sample_date,
+            shiftStart="09:00",
+            shiftEnd="13:00",
+            requirements=[requirement],
+        )
+        volunteer = VolunteerData(
+            id="vol-override",
+            skills=[VolunteerSkill(skill="Teaching", proficiency=5)],
+            availability=[
+                AvailabilitySlot(
+                    date=self.sample_date,
+                    startTime="14:00",
+                    endTime="18:00",
+                )
+            ],
+        )
+
+        response = solve_global_assignment(
+            OptimizationRequest(locations=[location], volunteers=[volunteer])
+        )
+
+        self.assertEqual(len(response.proposedAssignments), 1)
+        self.assertEqual(response.proposedAssignments[0].volunteerId, "vol-override")
+        self.assertTrue(response.proposedAssignments[0].availabilityOverride)
+        self.assertEqual(len(response.detectedSkillGaps), 0)
+
+    def test_fully_available_candidate_is_preferred_over_override(self):
+        requirement = RequirementData(
+            id="req-preference",
+            task="Teaching Support",
+            requiredSkill="Teaching",
+            requiredCount=1,
+        )
+        location = LocationData(
+            id="loc-preference",
+            name="Community Centre",
+            date=self.sample_date,
+            shiftStart="09:00",
+            shiftEnd="13:00",
+            requirements=[requirement],
+        )
+        available_volunteer = VolunteerData(
+            id="vol-available",
+            experienceYears=0,
+            skills=[VolunteerSkill(skill="Teaching", proficiency=3)],
+            availability=[
+                AvailabilitySlot(
+                    date=self.sample_date,
+                    startTime="08:00",
+                    endTime="14:00",
+                )
+            ],
+        )
+        override_volunteer = VolunteerData(
+            id="vol-override",
+            experienceYears=10,
+            skills=[VolunteerSkill(skill="Teaching", proficiency=5)],
+            availability=[
+                AvailabilitySlot(
+                    date=self.sample_date,
+                    startTime="14:00",
+                    endTime="18:00",
+                )
+            ],
+        )
+
+        response = solve_global_assignment(
+            OptimizationRequest(
+                locations=[location],
+                volunteers=[available_volunteer, override_volunteer],
+            )
+        )
+
+        self.assertEqual(len(response.proposedAssignments), 1)
+        self.assertEqual(response.proposedAssignments[0].volunteerId, "vol-available")
+        self.assertFalse(response.proposedAssignments[0].availabilityOverride)
+
+    def test_fractional_profile_values_are_accepted_by_request_schema(self):
+        volunteer = VolunteerData(
+            id="vol-fractional",
+            experienceYears=2.5,
+            skills=[VolunteerSkill(skill="First Aid", proficiency=3.5)],
+        )
+        requirement = RequirementData(
+            id="req-fractional",
+            task="First-Aid Responder",
+            requiredSkill="First Aid",
+            minProficiency=2.5,
+        )
+
+        self.assertEqual(volunteer.experienceYears, 2.5)
+        self.assertEqual(volunteer.skills[0].proficiency, 3.5)
+        self.assertEqual(requirement.minProficiency, 2.5)
+
+    def test_active_assignment_expiry_blocks_overlapping_engine_recommendations(self):
+        requirement = RequirementData(
+            id="req-busy",
+            task="First-Aid Responder",
+            requiredSkill="First Aid",
+            startTime="10:00",
+            endTime="12:00",
+            requiredCount=1,
+        )
+        location = LocationData(
+            id="loc-busy",
+            name="Community Centre",
+            date=self.sample_date,
+            shiftStart="09:00",
+            shiftEnd="17:00",
+            requirements=[requirement],
+        )
+        volunteer = VolunteerData(
+            id="vol-busy",
+            skills=[VolunteerSkill(skill="First Aid", proficiency=4)],
+            availability=[
+                AvailabilitySlot(
+                    date=self.sample_date,
+                    startTime="09:00",
+                    endTime="17:00",
+                )
+            ],
+            busyUntil="2026-11-01T10:30:00Z",
+        )
+
+        response = solve_global_assignment(
+            OptimizationRequest(locations=[location], volunteers=[volunteer])
+        )
+
+        self.assertEqual(len(response.proposedAssignments), 0)
+        self.assertEqual(len(response.detectedSkillGaps), 1)
+        self.assertIn(
+            "ALREADY_ASSIGNED_TO_OTHER_TASK",
+            response.detectedSkillGaps[0].explanation.reasonCodes,
+        )
 
     def test_fastapi_endpoints(self):
         """Test FastAPI endpoint handlers directly."""

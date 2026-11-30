@@ -1,5 +1,6 @@
 import {
   generateDeploymentPlan,
+  getRemainingCapacityLocations,
   getDeploymentPlanById,
   listDeploymentPlans,
   manualOverrideAssignment,
@@ -13,7 +14,7 @@ import Location from "../models/Location.js";
  */
 export const previewMatching = async (req, res) => {
   try {
-    const { locationIds } = req.body;
+    const { locationIds, requirementId } = req.body;
     if (!locationIds || !Array.isArray(locationIds) || locationIds.length === 0) {
       return res.status(400).json({
         success: false,
@@ -22,7 +23,40 @@ export const previewMatching = async (req, res) => {
     }
 
     const locations = await Location.find({ _id: { $in: locationIds } });
-    const result = await runConstraintMatching(locations);
+    if (requirementId) {
+      if (locations.length !== 1) {
+        return res.status(400).json({
+          success: false,
+          message: "A requirement-specific preview must target exactly one location",
+        });
+      }
+      const location = locations[0];
+      const requirement = location.requirements.id(requirementId);
+      if (!requirement) {
+        return res.status(404).json({
+          success: false,
+          message: "Assignment requirement not found",
+        });
+      }
+      if (requirement.status === "COMPLETED") {
+        return res.status(409).json({
+          success: false,
+          message: "This assignment has already been completed",
+        });
+      }
+    }
+
+    const matchingLocations = await getRemainingCapacityLocations(
+      locations,
+      requirementId
+    );
+    if (matchingLocations.length === 0) {
+      return res.status(409).json({
+        success: false,
+        message: "There are no unfilled volunteer slots to analyze",
+      });
+    }
+    const result = await runConstraintMatching(matchingLocations);
 
     return res.status(200).json({
       success: true,
@@ -31,7 +65,7 @@ export const previewMatching = async (req, res) => {
     });
   } catch (error) {
     console.error("Preview matching error:", error.message);
-    return res.status(500).json({
+    return res.status(error.statusCode || 500).json({
       success: false,
       message: error.message || "Failed to execute constraint matching",
     });
@@ -45,8 +79,11 @@ export const generate = async (req, res) => {
   try {
     const plan = await generateDeploymentPlan({
       locationIds: req.body.locationIds,
+      requirementId: req.body.requirementId,
       targetDate: req.body.targetDate,
       title: req.body.title,
+      durationDays: req.body.durationDays,
+      confirmImmediately: req.body.confirmImmediately,
       userId: req.user.id,
     });
 

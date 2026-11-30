@@ -7,6 +7,12 @@ import {
   override,
   confirm,
 } from "../controllers/planner.controller.js";
+import {
+  assignVolunteer,
+  complete,
+  deassign,
+  getCandidates,
+} from "../controllers/assignment.controller.js";
 import { protect, restrictTo } from "../middleware/auth.middleware.js";
 
 const router = express.Router();
@@ -30,5 +36,17 @@ router.post("/override", override);
 
 // Confirm deployment plan
 router.post("/confirm/:runId", confirm);
+
+// Requirement-specific manual assignment management
+router.get(
+  "/locations/:locationId/requirements/:requirementId/candidates",
+  getCandidates
+);
+router.post("/assignments", assignVolunteer);
+router.patch("/assignments/:assignmentId/deassign", deassign);
+router.patch(
+  "/locations/:locationId/requirements/:requirementId/complete",
+  complete
+);
 
 export default router;

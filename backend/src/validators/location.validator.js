@@ -82,11 +82,12 @@ export const validateLocation = (req, res, next) => {
       if (
         r.requiredCount === undefined ||
         typeof r.requiredCount !== "number" ||
+        !Number.isInteger(r.requiredCount) ||
         r.requiredCount < 1
       ) {
         return res.status(400).json({
           success: false,
-          message: `Requirement '${r.task}' requires a valid requiredCount (at least 1)`,
+          message: `Requirement '${r.task}' requires a whole-number requiredCount (at least 1)`,
         });
       }
     }
@@ -118,8 +119,13 @@ export const validateRequirement = (req, res, next) => {
     return res.status(400).json({ success: false, message: "minMobilityLevel must be 'Low', 'Medium', or 'High'" });
   }
 
-  if (requiredCount === undefined || typeof requiredCount !== "number" || requiredCount < 1) {
-    return res.status(400).json({ success: false, message: "requiredCount must be a number >= 1" });
+  if (
+    requiredCount === undefined ||
+    typeof requiredCount !== "number" ||
+    !Number.isInteger(requiredCount) ||
+    requiredCount < 1
+  ) {
+    return res.status(400).json({ success: false, message: "requiredCount must be a whole number >= 1" });
   }
 
   next();

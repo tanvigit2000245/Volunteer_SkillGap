@@ -40,7 +40,31 @@ const requirementSchema = new Schema(
     requiredCount: {
       type: Number,
       min: [1, "Required headcount must be at least 1"],
+      validate: {
+        validator: Number.isInteger,
+        message: "Required headcount must be a whole number",
+      },
       required: [true, "Staffing headcount requirement is mandatory"],
+    },
+    startTime: {
+      type: String,
+      trim: true,
+      default: null,
+    },
+    endTime: {
+      type: String,
+      trim: true,
+      default: null,
+    },
+    coordinator: {
+      type: Schema.Types.ObjectId,
+      ref: "Auth",
+      default: null,
+    },
+    status: {
+      type: String,
+      enum: ["OPEN", "COMPLETED"],
+      default: "OPEN",
     },
     isSafetyCritical: {
       type: Boolean,

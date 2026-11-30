@@ -8,8 +8,10 @@ const DashboardHeader = ({
   isAdmin,
   isCoordinator,
   selectedDate,
+  setSelectedDate,
   selectedRegion,
   setSelectedRegion,
+  regionOptions = [],
   selectedShift,
   setSelectedShift,
   handleUpdateView,
@@ -54,11 +56,18 @@ const DashboardHeader = ({
       {/* Filter Bar */}
       <div className="flex flex-wrap items-center gap-2 bg-white/95 backdrop-blur-md rounded-full px-4 py-2 shadow-sm border border-slate-200/80 text-xs font-semibold text-slate-600">
 
-        {/* Selected Date */}
-        <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-full hover:bg-slate-50 cursor-pointer transition-colors">
+        {/* Date filter */}
+        <label className="flex items-center gap-1.5 px-3 py-1.5 rounded-full hover:bg-slate-50 transition-colors">
           <Calendar size={14} className="text-slate-400" />
-          <span>{selectedDate}</span>
-        </div>
+          <input
+            type="date"
+            aria-label="Filter by date"
+            value={selectedDate}
+            onChange={(event) => setSelectedDate(event.target.value)}
+            className="bg-transparent font-semibold text-slate-700 focus:outline-none"
+          />
+          {!selectedDate && <span className="text-slate-500">All dates</span>}
+        </label>
 
         <span className="text-slate-200">|</span>
 
@@ -68,12 +77,12 @@ const DashboardHeader = ({
             value={selectedRegion}
             onChange={(e) => setSelectedRegion(e.target.value)}
             className="bg-transparent appearance-none pr-5 py-1.5 font-semibold text-slate-700 cursor-pointer focus:outline-none"
+            aria-label="Filter by region or city"
           >
-            <option>All Regions</option>
-            <option>Northeast Region</option>
-            <option>Downtown Metro</option>
-            <option>Coastal Bay</option>
-            <option>West District</option>
+            <option value="All Regions">All Regions</option>
+            {regionOptions.map((region) => (
+              <option key={region} value={region}>{region}</option>
+            ))}
           </select>
 
           <ChevronDown
@@ -90,6 +99,8 @@ const DashboardHeader = ({
             value={selectedShift}
             onChange={(e) => setSelectedShift(e.target.value)}
             className="bg-transparent appearance-none pr-5 py-1.5 font-semibold text-slate-700 cursor-pointer focus:outline-none"
+            aria-label="Filter by shift"
+            title="Shift category is inferred from the location's start time."
           >
             <option>All Shifts</option>
             <option>Morning Shift</option>

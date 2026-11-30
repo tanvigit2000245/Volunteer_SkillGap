@@ -84,7 +84,7 @@ const Sidebar = ({
         )}
 
         {/* Reports */}
-        {isAdmin && (
+        {isCoordinator && (
           <button
             onClick={() => setActiveTab('reports')}
             className={`w-11 h-11 rounded-2xl flex items-center justify-center transition-all ${
@@ -93,6 +93,7 @@ const Sidebar = ({
                 : 'text-slate-400 hover:text-slate-600 hover:bg-slate-100/80'
             }`}
             title="Reports"
+            aria-label="Reports and exports"
           >
             <FileSpreadsheet size={20} />
           </button>

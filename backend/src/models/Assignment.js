@@ -24,6 +24,40 @@ const assignmentSchema = new Schema(
       type: Schema.Types.ObjectId,
       default: null,
     },
+    coordinator: {
+      type: Schema.Types.ObjectId,
+      ref: "Auth",
+      default: null,
+    },
+    startTime: {
+      type: String,
+      trim: true,
+      default: null,
+    },
+    endTime: {
+      type: String,
+      trim: true,
+      default: null,
+    },
+    durationDays: {
+      type: Number,
+      min: 1,
+      max: 365,
+      default: 5,
+    },
+    assignedAt: {
+      type: Date,
+      default: null,
+    },
+    expiresAt: {
+      type: Date,
+      default: null,
+      index: true,
+    },
+    completedAt: {
+      type: Date,
+      default: null,
+    },
     task: {
       type: String,
       required: [true, "Task role title is required"],
@@ -31,7 +65,7 @@ const assignmentSchema = new Schema(
     },
     status: {
       type: String,
-      enum: ["PROPOSED", "CONFIRMED", "REJECTED"],
+      enum: ["PROPOSED", "CONFIRMED", "REJECTED", "CANCELLED", "COMPLETED"],
       default: "PROPOSED",
       index: true,
     },
