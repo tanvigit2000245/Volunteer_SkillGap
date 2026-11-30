@@ -10,6 +10,7 @@ import {
 import {
   validateLocation,
 } from "../src/validators/location.validator.js";
+import { validateSkill } from "../src/validators/skill.validator.js";
 
 // Helper to simulate express req, res, next
 const createMockReqRes = (body = {}, method = "POST") => {
@@ -124,5 +125,23 @@ test("validateLocation: requires name, date, shiftStart, and shiftEnd on POST", 
   const result = getResponse();
   assert.strictEqual(result.status, 400);
   assert.strictEqual(result.nextCalled, false);
+});
+
+test("validateSkill: rejects a blank skill name", () => {
+  const { req, res, next, getResponse } = createMockReqRes({ name: "  " });
+
+  validateSkill(req, res, next);
+  const result = getResponse();
+  assert.strictEqual(result.status, 400);
+  assert.strictEqual(result.json.success, false);
+  assert.strictEqual(result.nextCalled, false);
+});
+
+test("validateSkill: trims a valid skill name", () => {
+  const { req, res, next, getResponse } = createMockReqRes({ name: "  First Aid  " });
+
+  validateSkill(req, res, next);
+  assert.strictEqual(getResponse().nextCalled, true);
+  assert.strictEqual(req.body.name, "First Aid");
 });
 

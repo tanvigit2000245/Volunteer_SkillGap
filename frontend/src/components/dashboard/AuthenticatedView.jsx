@@ -16,6 +16,7 @@ import { getAllVolunteers, getMyProfile, updateMyProfile, createVolunteerProfile
 import { previewMatching, generateDeploymentPlan, getDeploymentRuns } from '../../api/plannerApi';
 import { exportExcel, exportPDF } from '../../api/reportApi';
 import { getAllUsers, updateUserRole } from '../../api/authApi';
+import { createSkill, getAllSkills } from '../../api/skillApi';
 
 
 
@@ -152,13 +153,45 @@ export default function AuthenticatedView() {
 
   const [isLocationModalOpen, setIsLocationModalOpen] = useState(false);
   const [newLocationForm, setNewLocationForm] = useState({
-    name: '', address: '', city: '', requiredSkills: 'Medical Advanced', requiredVolunteers: 4, tier: 'Tier 2',
+    name: '',
+    address: '',
+    city: '',
+    requiredSkills: '',
+    requiredSkillsList: [],
+    requiredVolunteers: 4,
+    tier: 'Tier 2',
   });
+  const [availableSkills, setAvailableSkills] = useState([]);
+  const [loadingSkills, setLoadingSkills] = useState(false);
 
   // ── Role helpers ──────────────────────────────────────────────────────────
   const isAdmin = user?.role === 'admin';
   const isCoordinator = user?.role === 'coordinator' || isAdmin;
   const isVolunteer = user?.role === 'volunteer';
+
+  const handleOpenLocationModal = async () => {
+    setIsLocationModalOpen(true);
+    setLoadingSkills(true);
+    try {
+      const response = await getAllSkills();
+      setAvailableSkills(response?.data || []);
+    } catch (err) {
+      showToast(`Failed to load skills: ${err?.response?.data?.message || err.message}`, 'error');
+    } finally {
+      setLoadingSkills(false);
+    }
+  };
+
+  const handleAddCustomSkill = async (name) => {
+    const response = await createSkill(name);
+    const skillName = response?.data?.name || name;
+    setAvailableSkills((currentSkills) =>
+      currentSkills.some((skill) => skill.toLowerCase() === skillName.toLowerCase())
+        ? currentSkills
+        : [...currentSkills, skillName].sort((a, b) => a.localeCompare(b))
+    );
+    return skillName;
+  };
 
   // ── Main data-fetch effect ─────────────────────────────────────────────────
   useEffect(() => {
@@ -455,6 +488,30 @@ export default function AuthenticatedView() {
   const handleCreateLocation = async (e) => {
     e.preventDefault();
     if (!newLocationForm.name) return;
+
+    const skillsToSubmit = [...(newLocationForm.requiredSkillsList || [])];
+    for (const part of (newLocationForm.requiredSkills || '').split(',')) {
+      const skill = part.trim();
+      if (skill && !skillsToSubmit.some((existing) => existing.toLowerCase() === skill.toLowerCase())) {
+        skillsToSubmit.push(skill);
+      }
+    }
+    if (skillsToSubmit.length === 0) {
+      showToast('Please add at least one required skill.', 'error');
+      return;
+    }
+
+    const totalVolunteers = Math.max(1, Number(newLocationForm.requiredVolunteers) || 1);
+    const baseCount = Math.floor(totalVolunteers / skillsToSubmit.length);
+    const remainder = totalVolunteers % skillsToSubmit.length;
+    const requirements = skillsToSubmit.map((skill, index) => ({
+      task: `${skill} Support`,
+      requiredSkill: skill,
+      requiredCount: Math.max(1, baseCount + (index < remainder ? 1 : 0)),
+      isSafetyCritical: newLocationForm.tier === 'Tier 3',
+      minProficiency: 3,
+    }));
+
     try {
       const created = await createLocation({
         name: newLocationForm.name,
@@ -463,19 +520,26 @@ export default function AuthenticatedView() {
         date: new Date().toISOString(),
         shiftStart: '09:00',
         shiftEnd: '17:00',
-        requirements: [{
-          task: 'Emergency Support',
-          requiredSkill: newLocationForm.requiredSkills,
-          requiredCount: newLocationForm.requiredVolunteers,
-          isSafetyCritical: newLocationForm.tier === 'Tier 3',
-          minProficiency: 3,
-        }],
+        requirements,
       });
-      const newLoc = mapDbLocation(created?.data || { _id: Date.now().toString(), ...newLocationForm }, 0, true, `Need ${newLocationForm.requiredVolunteers} ${newLocationForm.requiredSkills} volunteer(s).`);
+      const newLoc = mapDbLocation(
+        created?.data || { _id: Date.now().toString(), ...newLocationForm, requirements },
+        0,
+        true,
+        `Need ${totalVolunteers} volunteer(s) with ${skillsToSubmit.join(', ')}.`
+      );
       setLocations((prev) => [newLoc, ...prev]);
       setIsLocationModalOpen(false);
-      setNewLocationForm({ name: '', address: '', city: '', requiredSkills: 'Medical Advanced', requiredVolunteers: 4, tier: 'Tier 2' });
-      showToast(`Location "${newLoc.name}" added!`);
+      setNewLocationForm({
+        name: '',
+        address: '',
+        city: '',
+        requiredSkills: '',
+        requiredSkillsList: [],
+        requiredVolunteers: 4,
+        tier: 'Tier 2',
+      });
+      showToast(`Location "${newLoc.name}" added with ${skillsToSubmit.length} skill(s)!`);
     } catch (err) {
       showToast(`Failed to create location: ${err?.response?.data?.message || err.message}`, 'error');
     }
@@ -507,7 +571,7 @@ export default function AuthenticatedView() {
     candidateFilter, candidates, deploymentRuns, handleAddSkill, handleAssignCandidate,
     handleRemoveSkill, handleSaveVolunteerProfile, handleToggleCoordinator, isCoordinator,
     loadingCandidates, loadingLocations, loadingUsers, locations, newSkillInput, savingSkills,
-    setActiveTab, setCandidateFilter, setIsLocationModalOpen, setNewSkillInput, showToast,
+    setActiveTab, setCandidateFilter, setIsLocationModalOpen: handleOpenLocationModal, setNewSkillInput, showToast,
     usersList, volunteerProfile, isAdmin, isVolunteer
   };
   const sidebarProps = { activeTab, setActiveTab, isAdmin, isCoordinator, isVolunteer, user, logout, navigate };
@@ -523,7 +587,16 @@ export default function AuthenticatedView() {
       {activeTab === 'locations' && <LocationsTab {...dashboardProps} />}
       {activeTab === 'volunteers' && <VolunteersTab {...dashboardProps} />}
       {activeTab === 'reports' && <ReportsTab deploymentRuns={deploymentRuns} selectedRunId={selectedReportRunId} onRunChange={setSelectedReportRunId} onExport={handleExport} exportingFormat={exportingFormat} loadingRuns={loadingReportRuns} />}
-      <CreateLocationModal isOpen={isLocationModalOpen} onClose={() => setIsLocationModalOpen(false)} newLocationForm={newLocationForm} setNewLocationForm={setNewLocationForm} handleCreateLocation={handleCreateLocation} />
+      <CreateLocationModal
+        isOpen={isLocationModalOpen}
+        onClose={() => setIsLocationModalOpen(false)}
+        newLocationForm={newLocationForm}
+        setNewLocationForm={setNewLocationForm}
+        handleCreateLocation={handleCreateLocation}
+        availableSkills={availableSkills}
+        loadingSkills={loadingSkills}
+        onAddCustomSkill={handleAddCustomSkill}
+      />
     </DashboardLayout>
   );
 }
