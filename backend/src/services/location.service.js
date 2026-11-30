@@ -3,6 +3,52 @@ import Assignment from "../models/Assignment.js";
 import { expirePastAssignments } from "./assignment.service.js";
 
 /**
+ * Checks whether a location's deployment date and shift end time has passed.
+ */
+export const isDeploymentOver = (date, shiftEnd) => {
+  if (!date) return false;
+  const d = new Date(date);
+  if (isNaN(d.getTime())) return false;
+
+  const now = new Date();
+  const dateStr = d.toISOString().split("T")[0]; // "YYYY-MM-DD"
+  const [year, month, day] = dateStr.split("-").map(Number);
+  const [endHours, endMinutes] = (shiftEnd || "17:00")
+    .split(":")
+    .map((v) => parseInt(v, 10) || 0);
+
+  // Construct shift end timestamp in local system time
+  const shiftEndTimestamp = new Date(year, month - 1, day, endHours, endMinutes, 0, 0);
+
+  return now.getTime() > shiftEndTimestamp.getTime();
+};
+
+/**
+ * Expires assignments by their configured duration and marks past locations completed.
+ */
+export const releaseExpiredAssignments = async () => {
+  const releasedCount = await expirePastAssignments();
+  const activeLocations = await Location.find({
+    status: { $in: ["UPCOMING", "ACTIVE"] },
+  });
+  const expiredLocationIds = activeLocations
+    .filter((location) => isDeploymentOver(location.date, location.shiftEnd))
+    .map((location) => location._id);
+
+  if (expiredLocationIds.length > 0) {
+    await Location.updateMany(
+      { _id: { $in: expiredLocationIds } },
+      { $set: { status: "COMPLETED" } }
+    );
+  }
+
+  return {
+    releasedCount,
+    completedLocationsCount: expiredLocationIds.length,
+  };
+};
+
+/**
  * Create a new service location with optional operational requirements
  */
 export const createLocation = async (data) => {
@@ -36,6 +82,9 @@ export const withActiveAssignmentCounts = (locations, assignments) => {
  * Get all locations with filtering and date sorting
  */
 export const getAllLocations = async (query = {}) => {
+  // Automatically release volunteers and update past locations
+  await releaseExpiredAssignments();
+
   const { status, city, date, page = 1, limit = 20 } = query;
 
   const filter = {};
@@ -59,7 +108,6 @@ export const getAllLocations = async (query = {}) => {
   const limitNum = Math.min(100, Math.max(1, parseInt(limit, 10) || 20));
   const skip = (pageNum - 1) * limitNum;
 
-  await expirePastAssignments();
   const [locations, total] = await Promise.all([
     Location.find(filter)
       .sort({ date: 1, shiftStart: 1 })
@@ -74,8 +122,35 @@ export const getAllLocations = async (query = {}) => {
       }).select("location requirementId").lean()
     : [];
 
+  // Enrich each location with real database assignment metrics
+  const locIds = locations.map((l) => l._id);
+  const activeAssignments = await Assignment.find({
+    location: { $in: locIds },
+    status: { $in: ["PROPOSED", "CONFIRMED"] },
+  });
+
+  const countByLoc = new Map();
+  for (const a of activeAssignments) {
+    const lid = a.location.toString();
+    countByLoc.set(lid, (countByLoc.get(lid) || 0) + 1);
+  }
+
+  const enrichedLocations = locations.map((loc) => {
+    const locObj = loc.toObject ? loc.toObject() : loc;
+    const assignedCount = countByLoc.get(loc._id.toString()) || 0;
+    const totalRequired = (loc.requirements || []).reduce((s, r) => s + (r.requiredCount || 1), 0) || 1;
+    const coverage = assignedCount > 0 ? Math.min(100, Math.round((assignedCount / totalRequired) * 100)) : 0;
+    return {
+      ...locObj,
+      assignedCount,
+      totalRequired,
+      coverage,
+      isSiteFull: assignedCount >= totalRequired,
+    };
+  });
+
   return {
-    locations: withActiveAssignmentCounts(locations, assignments),
+    locations: withActiveAssignmentCounts(enrichedLocations, assignments),
     pagination: {
       total,
       page: pageNum,

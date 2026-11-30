@@ -6,9 +6,13 @@ import {
   getRun,
   override,
   confirm,
+  getLocationCandidates,
+  assignVolunteer as assignVolunteerToLocation,
+  assignBestCandidates,
+  rejectVolunteerAssignment,
 } from "../controllers/planner.controller.js";
 import {
-  assignVolunteer,
+  assignVolunteer as assignVolunteerToRequirement,
   complete,
   deassign,
   getCandidates,
@@ -17,8 +21,13 @@ import { protect, restrictTo } from "../middleware/auth.middleware.js";
 
 const router = express.Router();
 
-// All planner endpoints require authentication and Coordinator or Admin role
+// All planner endpoints require authentication
 router.use(protect);
+
+// Get skill-matched candidates for a specific location (accessible to all authenticated users)
+router.get("/candidates/:locationId", getLocationCandidates);
+
+// Coordinator & Admin only actions
 router.use(restrictTo("admin", "coordinator"));
 
 // Preview matching without saving
@@ -42,11 +51,20 @@ router.get(
   "/locations/:locationId/requirements/:requirementId/candidates",
   getCandidates
 );
-router.post("/assignments", assignVolunteer);
+router.post("/assignments", assignVolunteerToRequirement);
 router.patch("/assignments/:assignmentId/deassign", deassign);
 router.patch(
   "/locations/:locationId/requirements/:requirementId/complete",
   complete
 );
+
+// Direct volunteer assignment from Candidate Matching Pool
+router.post("/assign", assignVolunteerToLocation);
+
+// Auto-assign top candidate(s) with best matching percentage
+router.post("/assign-best", assignBestCandidates);
+
+// Reject / cancel volunteer assignment
+router.post("/reject", rejectVolunteerAssignment);
 
 export default router;

@@ -146,6 +146,40 @@ const CreateLocationModal = ({
             />
           </div>
 
+          {/* Date and shift timing */}
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <div>
+              <label className="text-slate-600 block mb-1">Deployment Date *</label>
+              <input
+                type="date"
+                required
+                value={newLocationForm.date || ''}
+                onChange={(event) => handleChange('date', event.target.value)}
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 focus:outline-none focus:border-indigo-500 font-medium"
+              />
+            </div>
+            <div>
+              <label className="text-slate-600 block mb-1">Shift Start *</label>
+              <input
+                type="time"
+                required
+                value={newLocationForm.shiftStart || '09:00'}
+                onChange={(event) => handleChange('shiftStart', event.target.value)}
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 focus:outline-none focus:border-indigo-500 font-medium"
+              />
+            </div>
+            <div>
+              <label className="text-slate-600 block mb-1">Shift End *</label>
+              <input
+                type="time"
+                required
+                value={newLocationForm.shiftEnd || '17:00'}
+                onChange={(event) => handleChange('shiftEnd', event.target.value)}
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 focus:outline-none focus:border-indigo-500 font-medium"
+              />
+            </div>
+          </div>
+
           {/* Required Skills */}
           <div>
             <label className="text-slate-600 block mb-1">

@@ -25,6 +25,8 @@ class VolunteerData(BaseModel):
     mobilityLevel: str = "Medium"
     experienceYears: float = Field(default=0, ge=0)
     busyUntil: Optional[datetime] = None
+    homeAddress: Optional[str] = ""
+    city: Optional[str] = ""
     availability: List[AvailabilitySlot] = []
     rating: Optional[float] = 5.0
 
@@ -64,6 +66,7 @@ class ProposedAssignment(BaseModel):
     availabilityOverride: bool = False
     scoreBreakdown: Dict[str, Any] = {}
     volunteerDetails: Optional[Dict[str, Any]] = None
+    assignmentExplanation: Optional[str] = None
 
 class GapMetrics(BaseModel):
     totalVolunteers: int = 0

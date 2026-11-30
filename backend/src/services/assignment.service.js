@@ -161,6 +161,7 @@ export const expirePastAssignments = async (now = new Date()) => {
       { $set: { status: "COMPLETED", completedAt: now } }
     );
   }
+  return expiredIds.length;
 };
 
 const getOverlappingAssignments = async (volunteerId, location, startTime, endTime) => {

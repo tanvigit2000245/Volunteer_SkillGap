@@ -60,3 +60,23 @@ export const completeAssignmentRequirement = async (locationId, requirementId) =
   );
   return response.data;
 };
+
+export const getLocationCandidates = async (locationId) => {
+  const response = await api.get(`/planner/candidates/${locationId}`);
+  return response.data;
+};
+
+export const assignVolunteer = async (data) => {
+  const response = await api.post("/planner/assign", data);
+  return response.data;
+};
+
+export const assignBestCandidates = async (locationId) => {
+  const response = await api.post("/planner/assign-best", { locationId });
+  return response.data;
+};
+
+export const rejectVolunteerAssignment = async (data) => {
+  const response = await api.post("/planner/reject", data);
+  return response.data;
+};
