@@ -14,7 +14,6 @@ import {
   Trash2,
   MapPin,
   Compass,
-  Calendar,
 } from "lucide-react";
 
 import {

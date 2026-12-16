@@ -5,8 +5,8 @@ import RegisterForm from './RegisterForm';
 import ForgotPasswordModal from './ForgotPasswordModal';
 import AuthenticatedView from '../dashboard/AuthenticatedView';
 import Toast from '../common/Toast';
-import { Heart, ArrowLeft } from 'lucide-react';
-import { AuthContext } from '../../context/AuthContext';
+import { ArrowLeft } from 'lucide-react';
+import { AuthContext } from '../../context/authContextInstance.js';
 
 export default function AuthPage() {
   const navigate = useNavigate();
@@ -16,7 +16,7 @@ export default function AuthPage() {
   const [toast, setToast] = useState(null);
   const [isTransitioning, setIsTransitioning] = useState(false);
 
-  const { user, login, register, logout, setAuthSession } = useContext(AuthContext);
+  const { user, logout, setAuthSession } = useContext(AuthContext);
 
   // If already logged in, automatically go to dashboard
   useEffect(() => {

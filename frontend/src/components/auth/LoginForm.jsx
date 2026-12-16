@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Mail, Lock, ArrowRight, Check, AlertCircle } from 'lucide-react';
 import InputField from '../common/InputField';
-import { validateEmail, validatePassword, mockLogin } from '../../utils/authStorage';
+import { validateEmail, validatePassword } from '../../utils/authStorage';
 import {loginUser} from '../../api/authApi';
 
 export default function LoginForm({ onSwitchToRegister, onLoginSuccess, onOpenForgotPassword, onNotify }) {

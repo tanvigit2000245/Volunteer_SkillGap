@@ -24,7 +24,9 @@ const getVolunteerBusyMessage = (volunteer, now) => {
     ? 'Already assigned to this task'
     : 'Already engaged in another assignment';
   return volunteer.busyUntil
-    ? `${message}; ${formatReleaseCountdown(volunteer.busyUntil, now)}.`
+    ? now === null
+      ? `${message}; release date ${new Date(volunteer.busyUntil).toLocaleString()}.`
+      : `${message}; ${formatReleaseCountdown(volunteer.busyUntil, now)}.`
     : `${message}.`;
 };
 
@@ -48,7 +50,7 @@ const CandidateMatchingPool = ({
   const [poolResult, setPoolResult] = useState({ key: '', data: null, error: '' });
   const [pendingAction, setPendingAction] = useState('');
   const [refreshKey, setRefreshKey] = useState(0);
-  const [currentTime, setCurrentTime] = useState(Date.now());
+  const [currentTime, setCurrentTime] = useState(null);
   const [durationDays, setDurationDays] = useState(5);
   const [requiredCountDraftState, setRequiredCountDraftState] = useState({ key: '', value: '' });
   const [savingRequiredCount, setSavingRequiredCount] = useState(false);
@@ -85,8 +87,12 @@ const CandidateMatchingPool = ({
   );
 
   useEffect(() => {
+    const initializeTimer = window.setTimeout(() => setCurrentTime(Date.now()), 0);
     const timer = window.setInterval(() => setCurrentTime(Date.now()), 60_000);
-    return () => window.clearInterval(timer);
+    return () => {
+      window.clearTimeout(initializeTimer);
+      window.clearInterval(timer);
+    };
   }, []);
 
   useEffect(() => {

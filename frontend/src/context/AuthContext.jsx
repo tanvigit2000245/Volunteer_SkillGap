@@ -1,15 +1,14 @@
-import React, { createContext, useState, useEffect } from 'react';
+import React, { useState, useEffect } from 'react';
+import { AuthContext } from './authContextInstance.js';
 import { authApi } from '../routes/auth';
 import { volunteerApi } from '../routes/volunteer';
-
-export const AuthContext = createContext(null);
 
 const getStoredUser = () => {
   try {
     const item = localStorage.getItem('volunplan_user');
     if (!item || item === 'undefined' || item === 'null') return null;
     return JSON.parse(item);
-  } catch (e) {
+  } catch {
     return null;
   }
 };
@@ -19,7 +18,7 @@ const getStoredToken = () => {
     const item = localStorage.getItem('volunplan_token');
     if (!item || item === 'undefined' || item === 'null') return null;
     return item;
-  } catch (e) {
+  } catch {
     return null;
   }
 };
@@ -117,7 +116,7 @@ export const AuthProvider = ({ children }) => {
 
     try {
       await authApi.logout();
-    } catch (_) {
+    } catch {
       // Ignore network errors on logout
     }
   };
