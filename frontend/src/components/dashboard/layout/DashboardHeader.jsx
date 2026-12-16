@@ -23,6 +23,7 @@ const DashboardHeader = ({
     locations: 'Service Locations & Sites',
     volunteers: 'Volunteer Directory',
     reports: 'Deployment Reports & Export',
+    assignments: 'Volunteer Assignments',
     admin: 'Admin Privileges & Role Manager',
     my_portal: 'My Volunteer Hub & Skills',
   };
@@ -53,8 +54,8 @@ const DashboardHeader = ({
         </p>
       </div>
 
-      {/* Filter Bar */}
-      <div className="flex flex-wrap items-center gap-2 bg-white/95 backdrop-blur-md rounded-full px-4 py-2 shadow-sm border border-slate-200/80 text-xs font-semibold text-slate-600">
+      {activeTab !== 'assignments' && (
+        <div className="flex flex-wrap items-center gap-2 bg-white/95 backdrop-blur-md rounded-full px-4 py-2 shadow-sm border border-slate-200/80 text-xs font-semibold text-slate-600">
 
         {/* Date filter */}
         <label className="flex items-center gap-1.5 px-3 py-1.5 rounded-full hover:bg-slate-50 transition-colors">
@@ -133,6 +134,7 @@ const DashboardHeader = ({
         )}
 
       </div>
+      )}
     </header>
   );
 };

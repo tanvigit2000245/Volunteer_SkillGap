@@ -355,7 +355,9 @@ export const manualOverrideAssignment = async ({
         requirement,
         location.date,
         requirement.startTime || location.shiftStart,
-        requirement.endTime || location.shiftEnd
+        requirement.endTime || location.shiftEnd,
+        undefined,
+        location.endDate || location.date
       )
     : { eligible: true, failureReasons: [] };
 

@@ -81,6 +81,18 @@ export const skillsMatch = (volSkillName, reqSkillName) => {
   return false;
 };
 
+const findBestMatchingSkill = (skills, requiredSkill) => {
+  const requiredToken = normalizeSkillToken(requiredSkill);
+  return (skills || [])
+    .filter((skill) => skillsMatch(skill.skillName || skill.skill || "", requiredSkill))
+    .sort((left, right) => {
+      const leftExact = normalizeSkillToken(left.skillName || left.skill || "") === requiredToken;
+      const rightExact = normalizeSkillToken(right.skillName || right.skill || "") === requiredToken;
+      return Number(rightExact) - Number(leftExact) ||
+        (right.proficiency || 1) - (left.proficiency || 1);
+    })[0];
+};
+
 export const GENERIC_REGION_WORDS = new Set([
   "punjab", "delhi", "maharashtra", "karnataka", "tamil", "nadu", "gujarat",
   "rajasthan", "uttar", "pradesh", "haryana", "kerala", "bengal", "india",
@@ -134,14 +146,14 @@ const timeToMinutes = (timeStr) => {
 const getVolunteerCommitments = async (now = new Date()) => {
   const assignments = await Assignment.find({
     status: { $in: ACTIVE_ASSIGNMENT_STATUSES },
-  }).populate("location", "date shiftEnd");
+  }).populate("location", "date endDate shiftEnd");
   const busyUntilByVolunteer = new Map();
   const expiredIds = [];
 
   for (const assignment of assignments) {
     let expiresAt = assignment.expiresAt;
     if (!expiresAt && assignment.location) {
-      const locationDate = new Date(assignment.location.date);
+      const locationDate = new Date(assignment.location.endDate || assignment.location.date);
       const endTime = assignment.endTime || assignment.location.shiftEnd;
       if (
         !Number.isNaN(locationDate.getTime()) &&
@@ -269,6 +281,60 @@ export const checkAvailability = (volunteer, targetDate, shiftStart, shiftEnd) =
   return result.isAvailable;
 };
 
+export const checkAvailabilityForDateRange = (
+  volunteer,
+  startDate,
+  endDate,
+  shiftStart,
+  shiftEnd
+) => {
+  const start = new Date(startDate);
+  const end = new Date(endDate || startDate);
+  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || end < start) {
+    return checkAvailabilityDetailed(volunteer, startDate, shiftStart, shiftEnd);
+  }
+  if (!volunteer.availability || volunteer.availability.length === 0) {
+    return checkAvailabilityDetailed(volunteer, startDate, shiftStart, shiftEnd);
+  }
+
+  const startDay = Date.UTC(start.getUTCFullYear(), start.getUTCMonth(), start.getUTCDate());
+  const endDay = Date.UTC(end.getUTCFullYear(), end.getUTCMonth(), end.getUTCDate());
+  const requiredDayCount = Math.floor((endDay - startDay) / 86400000) + 1;
+  const availableDays = new Map();
+
+  for (const slot of volunteer.availability) {
+    const slotDate = new Date(slot.date);
+    if (Number.isNaN(slotDate.getTime())) continue;
+    const slotDay = Date.UTC(slotDate.getUTCFullYear(), slotDate.getUTCMonth(), slotDate.getUTCDate());
+    if (slotDay < startDay || slotDay > endDay) continue;
+
+    const dateKey = slotDate.toISOString().slice(0, 10);
+    if (!availableDays.has(dateKey)) {
+      const result = checkAvailabilityDetailed(volunteer, dateKey, shiftStart, shiftEnd);
+      if (result.isAvailable) availableDays.set(dateKey, result.score);
+    }
+  }
+
+  if (availableDays.size !== requiredDayCount) {
+    return {
+      isAvailable: false,
+      matchLevel: "DATE_MISMATCH",
+      score: availableDays.size > 0
+        ? Math.min(...availableDays.values())
+        : 40,
+      details: "Volunteer availability must cover every day in the location date range",
+    };
+  }
+
+  const score = Math.min(...availableDays.values());
+  return {
+    isAvailable: true,
+    matchLevel: score === 100 ? "FULL" : "PARTIAL",
+    score,
+    details: "Available for every day in the location date range",
+  };
+};
+
 /**
  * Evaluates hard constraints for a volunteer against a task requirement
  */
@@ -278,11 +344,18 @@ export const evaluateHardConstraints = (
   locationDate,
   shiftStart,
   shiftEnd,
-  locationCity
+  locationCity,
+  locationEndDate = locationDate
 ) => {
   const failureReasons = [];
 
-  const availResult = checkAvailabilityDetailed(volunteer, locationDate, shiftStart, shiftEnd);
+  const availResult = checkAvailabilityForDateRange(
+    volunteer,
+    locationDate,
+    locationEndDate,
+    shiftStart,
+    shiftEnd
+  );
   if (!availResult.isAvailable) failureReasons.push("AVAILABILITY_SHIFT_CONFLICT");
 
   if (volunteer.busyUntil) {
@@ -299,9 +372,7 @@ export const evaluateHardConstraints = (
   }
 
   // Match normalized aliases as well as exact skill names.
-  const volunteerSkill = (volunteer.skills || []).find((s) =>
-    skillsMatch(s.skillName || s.skill || "", requirement.requiredSkill)
-  );
+  const volunteerSkill = findBestMatchingSkill(volunteer.skills, requirement.requiredSkill);
 
   let skillProficiency = 0;
   if (!volunteerSkill) {
@@ -521,15 +592,11 @@ export const runLocalConstraintMatching = (locations, allVolunteers) => {
   const proposedAssignments = [];
   const detectedSkillGaps = [];
 
-  // Track assigned volunteers globally across sites by date to prevent double-booking
-  const assignedVolunteersByDate = new Map(); // dateStr -> Set of volunteerIds
+  const assignedRangesByVolunteer = new Map();
 
   for (const location of locations) {
-    const locDateStr = location.date ? new Date(location.date).toISOString().split("T")[0] : "all_dates";
-    if (!assignedVolunteersByDate.has(locDateStr)) {
-      assignedVolunteersByDate.set(locDateStr, new Set());
-    }
-    const assignedToday = assignedVolunteersByDate.get(locDateStr);
+    const startDate = new Date(location.date).toISOString().slice(0, 10);
+    const endDate = new Date(location.endDate || location.date).toISOString().slice(0, 10);
 
     for (const req of location.requirements || []) {
       if (req.status === "COMPLETED") continue;
@@ -554,7 +621,8 @@ export const runLocalConstraintMatching = (locations, allVolunteers) => {
           location.date,
           requirementStart,
           requirementEnd,
-          location.city || location.address
+          undefined,
+          location.endDate || location.date
         );
 
         if (evalResult.failureReasons.includes("NO_VOLUNTEERS_WITH_SKILL")) {
@@ -583,7 +651,10 @@ export const runLocalConstraintMatching = (locations, allVolunteers) => {
           evalResult.failureReasons.length === 1 &&
           evalResult.failureReasons[0] === "AVAILABILITY_SHIFT_CONFLICT";
         if (evalResult.eligible || availabilityOverride) {
-          if (assignedToday.has(volId)) {
+          const assignedRanges = assignedRangesByVolunteer.get(volId) || [];
+          if (assignedRanges.some(([assignedStart, assignedEnd]) =>
+            assignedStart <= endDate && assignedEnd >= startDate
+          )) {
             metrics.alreadyAssignedCount++;
           } else {
             const scoring = calculateWeightedMatchScore(
@@ -618,7 +689,10 @@ export const runLocalConstraintMatching = (locations, allVolunteers) => {
       // Allocate top candidates with the best match score
       for (let i = 0; i < assignedCount; i++) {
         const candidate = candidates[i];
-        assignedToday.add(candidate.volunteer._id.toString());
+        const volunteerId = candidate.volunteer._id.toString();
+        const assignedRanges = assignedRangesByVolunteer.get(volunteerId) || [];
+        assignedRanges.push([startDate, endDate]);
+        assignedRangesByVolunteer.set(volunteerId, assignedRanges);
 
         const volName = candidate.volunteer.user?.fullName || "Volunteer";
         const locName = location.name || "Service Location";
@@ -685,6 +759,7 @@ export const buildOptimizationPayload = (locations, allVolunteers) => ({
     address: loc.address || "",
     city: loc.city || "",
     date: new Date(loc.date).toISOString().split("T")[0],
+    endDate: new Date(loc.endDate || loc.date).toISOString().split("T")[0],
     shiftStart: loc.shiftStart,
     shiftEnd: loc.shiftEnd,
     requirements: (loc.requirements || [])
@@ -697,6 +772,7 @@ export const buildOptimizationPayload = (locations, allVolunteers) => ({
         endTime: req.endTime || loc.shiftEnd,
         minProficiency: req.minProficiency || 1,
         requiredLanguage: req.requiredLanguage || null,
+        isLanguageMandatory: Boolean(req.isLanguageMandatory),
         minLanguageFluency: req.minLanguageFluency || "CONVERSATIONAL",
         mobilityLevel: req.minMobilityLevel || "Low",
         requiredCount: req.requiredCount || 1,
@@ -758,8 +834,15 @@ export const runConstraintMatching = async (locations) => {
       );
 
       if (response.data && response.data.proposedAssignments) {
-        console.log(
-          `[MatchingEngine] Global MILP Solver (${response.data.solver}) successfully solved deployment plan. Assigned: ${response.data.stats?.totalAssigned}/${response.data.stats?.totalRequiredSlots} in ${response.data.stats?.computationTimeMs}ms`
+        const assignedCount = response.data.stats?.totalAssigned ?? response.data.proposedAssignments.length;
+        const totalRequired = response.data.stats?.totalRequiredSlots ?? 0;
+        const gapSummary = (response.data.detectedSkillGaps || [])
+          .map((gap) => gap.explanation?.description)
+          .filter(Boolean)
+          .join(" ");
+        const log = assignedCount > 0 ? console.log : console.warn;
+        log(
+          `[MatchingEngine] Optimization completed with ${response.data.solver}. Assigned: ${assignedCount}/${totalRequired} in ${response.data.stats?.computationTimeMs}ms.${assignedCount === 0 && gapSummary ? ` ${gapSummary}` : ""}`
         );
         return {
           proposedAssignments: response.data.proposedAssignments,
@@ -812,14 +895,14 @@ export const getCandidatesForLocation = async (locationId) => {
     throw error;
   }
 
-  const isLocationOver = isDeploymentOver(location.date, location.shiftEnd);
+  const isLocationOver = isDeploymentOver(location.date, location.shiftEnd, location.endDate);
 
   const allVolunteers = await Volunteer.find().populate("user", "fullName email role");
 
   // Query ALL active assignments across all sites to detect cross-site double-booking
   const allActiveAssignments = await Assignment.find({
     status: { $in: ["PROPOSED", "CONFIRMED"] },
-  }).populate("location", "name date shiftStart shiftEnd");
+  }).populate("location", "name date endDate shiftStart shiftEnd");
 
   const assignmentsByVolunteer = new Map();
   for (const assign of allActiveAssignments) {
@@ -862,8 +945,10 @@ export const getCandidatesForLocation = async (locationId) => {
       if (!a.location) return false;
       if (a.location?._id?.toString() === locationId.toString()) return false;
       if (!a.location?.date || !locDateStr) return true;
-      const otherDateStr = new Date(a.location.date).toISOString().split("T")[0];
-      return otherDateStr === locDateStr;
+      const otherStart = new Date(a.location.date).toISOString().split("T")[0];
+      const otherEnd = new Date(a.location.endDate || a.location.date).toISOString().split("T")[0];
+      const locationEnd = new Date(location.endDate || location.date).toISOString().split("T")[0];
+      return otherStart <= locationEnd && otherEnd >= locDateStr;
     });
 
     const isDoubleBooked = Boolean(crossSiteConflict);
@@ -878,9 +963,7 @@ export const getCandidatesForLocation = async (locationId) => {
     let bestScoreBreakdown = null;
 
     for (const req of requirements) {
-      const matchedVolSkill = volSkills.find((s) =>
-        skillsMatch(s.skillName || s.skill || "", req.requiredSkill)
-      );
+      const matchedVolSkill = findBestMatchingSkill(volSkills, req.requiredSkill);
 
       if (matchedVolSkill) {
         const proficiency = matchedVolSkill.proficiency || 1;
@@ -894,7 +977,13 @@ export const getCandidatesForLocation = async (locationId) => {
         });
 
         // Compute weighted score for this requirement
-        const availResult = checkAvailabilityDetailed(vol, location.date, location.shiftStart, location.shiftEnd);
+        const availResult = checkAvailabilityForDateRange(
+          vol,
+          location.date,
+          location.endDate || location.date,
+          location.shiftStart,
+          location.shiftEnd
+        );
         const scoring = calculateWeightedMatchScore(vol, location, req, proficiency, availResult);
 
         if (scoring.matchScore > bestWeightedScore) {
@@ -909,7 +998,13 @@ export const getCandidatesForLocation = async (locationId) => {
       }
     }
 
-    const availResult = checkAvailabilityDetailed(vol, location.date, location.shiftStart, location.shiftEnd);
+    const availResult = checkAvailabilityForDateRange(
+      vol,
+      location.date,
+      location.endDate || location.date,
+      location.shiftStart,
+      location.shiftEnd
+    );
 
     // If no skills matched at all, compute baseline score for ineligible display
     if (!bestScoreBreakdown) {

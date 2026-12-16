@@ -76,6 +76,22 @@ def skills_match(vol_skill: str, req_skill: str) -> bool:
 
     return False
 
+def find_best_matching_skill(skills, required_skill):
+    matching_skills = [
+        skill for skill in skills
+        if skills_match(skill.skill, required_skill)
+    ]
+    required_token = normalize_skill(required_skill)
+    exact_matches = [
+        skill for skill in matching_skills
+        if normalize_skill(skill.skill) == required_token
+    ]
+    return max(
+        exact_matches or matching_skills,
+        key=lambda skill: skill.proficiency,
+        default=None,
+    )
+
 GENERIC_REGION_WORDS = {
     "punjab", "delhi", "maharashtra", "karnataka", "tamil", "nadu", "gujarat",
     "rajasthan", "uttar", "pradesh", "haryana", "kerala", "bengal", "india",
@@ -159,6 +175,50 @@ def check_availability_detailed(volunteer: VolunteerData, target_date: str, shif
 def check_availability(volunteer: VolunteerData, target_date: str, shift_start: str, shift_end: str) -> bool:
     return check_availability_detailed(volunteer, target_date, shift_start, shift_end)["isAvailable"]
 
+def check_availability_for_date_range(
+    volunteer: VolunteerData,
+    start_date: str,
+    end_date: Optional[str],
+    shift_start: str,
+    shift_end: str,
+) -> Dict[str, Any]:
+    if not volunteer.availability:
+        return check_availability_detailed(volunteer, start_date, shift_start, shift_end)
+
+    start_day = datetime.fromisoformat(start_date.replace("Z", "+00:00")).date()
+    end_day = datetime.fromisoformat((end_date or start_date).replace("Z", "+00:00")).date()
+    if end_day < start_day:
+        return check_availability_detailed(volunteer, start_date, shift_start, shift_end)
+
+    required_day_count = (end_day - start_day).days + 1
+    available_days = {}
+    for slot in volunteer.availability:
+        slot_day = datetime.fromisoformat(slot.date.replace("Z", "+00:00")).date()
+        if start_day <= slot_day <= end_day:
+            result = check_availability_detailed(
+                volunteer,
+                slot_day.isoformat(),
+                shift_start,
+                shift_end,
+            )
+            if result["isAvailable"]:
+                available_days[slot_day] = result["score"]
+
+    if len(available_days) != required_day_count:
+        score = min(available_days.values()) if available_days else 40
+        return {
+            "isAvailable": False,
+            "score": score,
+            "details": "Volunteer availability must cover every day in the location date range",
+        }
+
+    score = min(available_days.values())
+    return {
+        "isAvailable": True,
+        "score": score,
+        "details": "Available for every day in the location date range",
+    }
+
 def evaluate_hard_constraints(
     volunteer: VolunteerData,
     requirement: RequirementData,
@@ -166,13 +226,14 @@ def evaluate_hard_constraints(
     shift_start: str,
     shift_end: str,
     location_city: Optional[str] = None,
+    location_end_date: Optional[str] = None,
 ) -> Dict[str, Any]:
     failure_reasons = []
 
     # 1. Skill check using flexible matcher
-    matching_skill = next(
-        (s for s in volunteer.skills if skills_match(s.skill, requirement.requiredSkill)),
-        None,
+    matching_skill = find_best_matching_skill(
+        volunteer.skills,
+        requirement.requiredSkill,
     )
     if not matching_skill:
         failure_reasons.append("NO_VOLUNTEERS_WITH_SKILL")
@@ -182,7 +243,7 @@ def evaluate_hard_constraints(
             failure_reasons.append("BELOW_MINIMUM_PROFICIENCY")
 
     # 2. Mandatory language check
-    if requirement.requiredLanguage:
+    if requirement.isLanguageMandatory and requirement.requiredLanguage:
         matching_lang = next(
             (l for l in volunteer.languages if l.language.strip().lower() == requirement.requiredLanguage.strip().lower()),
             None,
@@ -202,7 +263,13 @@ def evaluate_hard_constraints(
         failure_reasons.append("MOBILITY_LEVEL_INSUFFICIENT")
 
     # 4. Availability analysis: date and shift timing
-    avail_res = check_availability_detailed(volunteer, location_date, shift_start, shift_end)
+    avail_res = check_availability_for_date_range(
+        volunteer,
+        location_date,
+        location_end_date,
+        shift_start,
+        shift_end,
+    )
     if not avail_res.get("isAvailable"):
         failure_reasons.append("AVAILABILITY_SHIFT_CONFLICT")
 
@@ -259,7 +326,7 @@ def calculate_match_score(
 
     # Location / Travel Proximity Score (25% weight)
     loc_city = (location.city if location else "").lower().strip()
-    vol_city = getattr(volunteer, "city", "").lower().strip()
+    vol_city = (volunteer.city or volunteer.homeAddress or "").lower().strip()
     if loc_city and vol_city and (loc_city in vol_city or vol_city in loc_city):
         location_score = 100.0
     else:
@@ -382,7 +449,9 @@ def solve_global_assignment(request: OptimizationRequest) -> OptimizationRespons
                 loc.date,
                 req.startTime or loc.shiftStart,
                 req.endTime or loc.shiftEnd,
-                location_city=loc.city or loc.address,
+                # Location proximity ranks candidates but does not disqualify them.
+                location_city=None,
+                location_end_date=loc.endDate,
             )
 
             if "NO_VOLUNTEERS_WITH_SKILL" in eval_res["failureReasons"]:

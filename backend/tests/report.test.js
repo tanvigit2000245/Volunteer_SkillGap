@@ -39,6 +39,8 @@ const sheetData = {
           durationDays: 5,
           matchScore: 87,
           status: "CONFIRMED",
+          displayStatus: "ENGAGED",
+          expiresAt: new Date(Date.now() + 5 * 24 * 60 * 60 * 1000),
           warnings: ["Optimizer used an availability override."],
           isManualOverride: false,
         },
@@ -74,6 +76,8 @@ test("Excel deployment workbook has a summary, formatted roster, and gap analysi
   ]);
   assert.equal(workbook.getWorksheet("Executive Summary").getCell("A9").value, 1);
   assert.equal(workbook.getWorksheet("Volunteer Roster").getCell("E4").value, "Alex Volunteer");
+  assert.equal(workbook.getWorksheet("Volunteer Roster").getCell("I4").value, "ENGAGED");
+  assert.match(workbook.getWorksheet("Volunteer Roster").getCell("H4").value, /Free in \d+ days/);
   assert.equal(workbook.getWorksheet("Volunteer Roster").getCell("K4").value, "Optimizer used an availability override.");
   assert.equal(workbook.getWorksheet("Skill Gaps").getCell("G4").value, 2);
 

@@ -38,6 +38,7 @@ class RequirementData(BaseModel):
     endTime: Optional[str] = None
     minProficiency: float = Field(default=1, ge=1, le=5)
     requiredLanguage: Optional[str] = None
+    isLanguageMandatory: bool = False
     minLanguageFluency: Optional[str] = "CONVERSATIONAL"
     mobilityLevel: str = "Low"
     requiredCount: int = 1
@@ -49,6 +50,7 @@ class LocationData(BaseModel):
     address: Optional[str] = ""
     city: Optional[str] = ""
     date: str
+    endDate: Optional[str] = None
     shiftStart: str
     shiftEnd: str
     requirements: List[RequirementData] = []

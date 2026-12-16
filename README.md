@@ -89,7 +89,7 @@ The deployment planner strictly separates a volunteer who *looks suitable* from 
 
 ### Hard Constraints (Mandatory for Eligibility)
 Must be 100% satisfied for any valid assignment. If any hard constraint fails, the volunteer is disqualified:
-- **Availability:** Volunteer must be completely free during the location's operational date and shift window without conflicting assignments.
+- **Availability:** Volunteers must be free for the daily shift on every date in the location's inclusive operational date range, without conflicting assignments.
 - **Required Skills & Minimum Proficiency:** Volunteer must possess the required skill at or above the designated threshold (e.g., First-Aid level ≥ 3).
 - **Mandatory Language Fluency:** Must meet the minimum language fluency level (e.g., FLUENT in Hindi/Spanish) if specified as mandatory for that task.
 - **Mobility Requirements:** Volunteer's mobility rating must equal or exceed the location's minimum demand (e.g., HIGH mobility for field disaster response).

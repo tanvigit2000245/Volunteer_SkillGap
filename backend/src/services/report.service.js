@@ -1,11 +1,26 @@
 import ExcelJS from "exceljs";
 import PDFDocument from "pdfkit";
 import { getDeploymentPlanById } from "./planner.service.js";
+import { releaseExpiredAssignments } from "./location.service.js";
+
+const DAY_IN_MS = 24 * 60 * 60 * 1000;
+
+const getAssignmentReleaseLabel = (assignment) => {
+  if (assignment.displayStatus !== "ENGAGED" || !assignment.expiresAt) return "";
+
+  const expiresAt = new Date(assignment.expiresAt);
+  if (Number.isNaN(expiresAt.getTime())) return "Release date unavailable";
+
+  const daysRemaining = Math.max(0, Math.ceil((expiresAt.getTime() - Date.now()) / DAY_IN_MS));
+  const dayLabel = daysRemaining === 1 ? "day" : "days";
+  return `Free in ${daysRemaining} ${dayLabel} (${expiresAt.toLocaleString()})`;
+};
 
 /**
  * Build aggregated deployment sheet data grouped by service location
  */
 export const getDeploymentSheetData = async (runId) => {
+  await releaseExpiredAssignments();
   const plan = await getDeploymentPlanById(runId);
   const { run, assignments, skillGaps } = plan;
 
@@ -56,6 +71,7 @@ export const getDeploymentSheetData = async (runId) => {
       overrideReason: a.overrideReason || null,
       warnings: a.warnings || [],
       status: a.status,
+      displayStatus: ["PROPOSED", "CONFIRMED"].includes(a.status) ? "ENGAGED" : a.status,
     });
   }
 
@@ -310,6 +326,7 @@ export const createExcelDeploymentWorkbook = (sheetData) => {
   );
   for (const loc of sheetData.locations) {
     for (const a of loc.assignments) {
+      const releaseLabel = getAssignmentReleaseLabel(a);
       const notes = [
         ...(a.warnings || []),
         a.overrideReason ? `Override reason: ${a.overrideReason}` : "",
@@ -322,8 +339,8 @@ export const createExcelDeploymentWorkbook = (sheetData) => {
         a.volunteerName,
         a.volunteerPhone,
         a.volunteerEmail,
-        `${a.startTime || loc.shiftStart || "N/A"} - ${a.endTime || loc.shiftEnd || "N/A"} (${a.durationDays || "N/A"} days)`,
-        a.status || "N/A",
+        `${a.startTime || loc.shiftStart || "N/A"} - ${a.endTime || loc.shiftEnd || "N/A"} (${a.durationDays || "N/A"} days)${releaseLabel ? ` | ${releaseLabel}` : ""}`,
+        a.displayStatus || a.status || "N/A",
         a.matchScore ?? null,
         notes || (a.isManualOverride ? "Manual override" : ""),
       ]);
@@ -336,7 +353,7 @@ export const createExcelDeploymentWorkbook = (sheetData) => {
     rosterSheet.getCell(row, 3).numFmt = "dd mmm yyyy";
     rosterSheet.getCell(row, 10).numFmt = '0"%"';
     const statusCell = rosterSheet.getCell(row, 9);
-    if (statusCell.value === "CONFIRMED") {
+    if (statusCell.value === "ENGAGED" || statusCell.value === "CONFIRMED") {
       statusCell.font = { name: "Aptos", size: 10, bold: true, color: { argb: COLORS.teal } };
     }
     if (rosterSheet.getCell(row, 11).value) {
@@ -599,7 +616,8 @@ export const writePdfDeploymentReport = (sheetData, res) => {
           ...(assignment.warnings || []),
           assignment.overrideReason ? `Override reason: ${assignment.overrideReason}` : "",
         ].filter(Boolean).join(" ");
-        const cardHeight = notes ? 112 : 94;
+        const releaseLabel = getAssignmentReleaseLabel(assignment);
+        const cardHeight = 94 + (releaseLabel ? 14 : 0) + (notes ? 18 : 0);
         ensureSpace(cardHeight + 4);
         const cardTop = doc.y;
         doc.roundedRect(margin, cardTop, contentWidth, cardHeight, 5)
@@ -609,7 +627,7 @@ export const writePdfDeploymentReport = (sheetData, res) => {
             width: contentWidth - 175,
           });
         doc.font("Helvetica-Bold").fontSize(7).fillColor(palette.teal)
-          .text(assignment.status || "N/A", margin + contentWidth - 160, cardTop + 10, {
+          .text(assignment.displayStatus || assignment.status || "N/A", margin + contentWidth - 160, cardTop + 10, {
             width: 75,
             align: "right",
           });
@@ -635,11 +653,17 @@ export const writePdfDeploymentReport = (sheetData, res) => {
           cardTop + 70,
           { width: contentWidth - 20 }
         );
+        if (releaseLabel) {
+          doc.font("Helvetica-Bold").fontSize(7.5).fillColor(palette.teal)
+            .text(`Volunteer engaged; ${releaseLabel}`, margin + 10, cardTop + 84, {
+              width: contentWidth - 20,
+            });
+        }
         if (notes) {
           doc.font("Helvetica").fontSize(7.5).fillColor(palette.amber)
-            .text(`Note: ${notes}`, margin + 10, cardTop + 84, {
+            .text(`Note: ${notes}`, margin + 10, cardTop + (releaseLabel ? 98 : 84), {
               width: contentWidth - 20,
-              height: cardHeight - 88,
+              height: cardHeight - (releaseLabel ? 102 : 88),
             });
         }
         doc.y = cardTop + cardHeight + 5;

@@ -3,6 +3,7 @@ import assert from "node:assert";
 import {
   buildOptimizationPayload,
   checkAvailability,
+  checkAvailabilityForDateRange,
   evaluateHardConstraints,
   calculateMatchScore,
   runLocalConstraintMatching,
@@ -22,6 +23,8 @@ test("buildOptimizationPayload normalizes existing volunteer and requirement fie
             _id: "requirement-1",
             task: "Teaching",
             requiredSkill: "Teaching",
+            requiredLanguage: "English",
+            isLanguageMandatory: true,
             minMobilityLevel: "High",
             requiredCount: 1,
           },
@@ -44,6 +47,7 @@ test("buildOptimizationPayload normalizes existing volunteer and requirement fie
   const [volunteer] = payload.volunteers;
 
   assert.equal(location.requirements[0].mobilityLevel, "High");
+  assert.equal(location.requirements[0].isLanguageMandatory, true);
   assert.equal(volunteer.skills[0].skill, "Teaching");
   assert.equal(volunteer.languages[0].fluency, "FLUENT");
   assert.equal(volunteer.experienceYears, 2.5);
@@ -81,6 +85,31 @@ test("checkAvailability: returns false when date or time does not cover requirem
   assert.strictEqual(isAvailable, false);
 });
 
+test("date range availability requires a volunteer slot for every daily shift", () => {
+  const volunteer = {
+    availability: [
+      { date: "2026-11-01", startTime: "08:00", endTime: "16:00" },
+    ],
+  };
+
+  assert.equal(
+    checkAvailabilityForDateRange(volunteer, "2026-11-01", "2026-11-02", "09:00", "13:00")
+      .isAvailable,
+    false
+  );
+
+  volunteer.availability.push({
+    date: "2026-11-02",
+    startTime: "08:00",
+    endTime: "16:00",
+  });
+  assert.equal(
+    checkAvailabilityForDateRange(volunteer, "2026-11-01", "2026-11-02", "09:00", "13:00")
+      .isAvailable,
+    true
+  );
+});
+
 test("evaluateHardConstraints: passes eligible volunteer with sufficient skill & mobility", () => {
   const volunteer = {
     mobilityLevel: "High",
@@ -109,6 +138,35 @@ test("evaluateHardConstraints: passes eligible volunteer with sufficient skill &
   assert.strictEqual(result.eligible, true);
   assert.strictEqual(result.failureReasons.length, 0);
   assert.strictEqual(result.skillProficiency, 4);
+});
+
+test("evaluateHardConstraints prefers a qualified exact skill over an earlier related skill", () => {
+  const volunteer = {
+    mobilityLevel: "High",
+    skills: [
+      { skillName: "Medical Advanced", proficiency: 1 },
+      { skillName: "First Aid", proficiency: 4 },
+    ],
+    availability: [],
+  };
+  const requirement = {
+    task: "First Aid Support",
+    requiredSkill: "First Aid",
+    minProficiency: 3,
+    minMobilityLevel: "Low",
+  };
+
+  const result = evaluateHardConstraints(
+    volunteer,
+    requirement,
+    "2026-11-01",
+    "09:00",
+    "13:00"
+  );
+
+  assert.equal(result.eligible, true);
+  assert.equal(result.skillProficiency, 4);
+  assert.equal(result.failureReasons.includes("BELOW_MINIMUM_PROFICIENCY"), false);
 });
 
 test("evaluateHardConstraints: blocks a volunteer committed through the next assignment start", () => {
@@ -226,6 +284,43 @@ test("local matching allows an availability-only override and records it", () =>
   assert.equal(result.proposedAssignments.length, 1);
   assert.equal(result.proposedAssignments[0].availabilityOverride, true);
   assert.equal(result.detectedSkillGaps.length, 0);
+});
+
+test("local matching allows availability override when volunteer lives in another city", () => {
+  const result = runLocalConstraintMatching(
+    [
+      {
+        _id: "location-nonlocal-override",
+        city: "Site City",
+        date: "2026-11-01",
+        shiftStart: "09:00",
+        shiftEnd: "13:00",
+        requirements: [
+          {
+            _id: "requirement-nonlocal-override",
+            task: "Construction Support",
+            requiredSkill: "Construction",
+            requiredCount: 1,
+            minProficiency: 3,
+          },
+        ],
+      },
+    ],
+    [
+      {
+        _id: "volunteer-nonlocal-override",
+        user: { fullName: "Skilled Volunteer" },
+        homeAddress: "Volunteer City",
+        skills: [{ skillName: "Construction", proficiency: 4 }],
+        availability: [
+          { date: "2026-11-02", startTime: "09:00", endTime: "13:00" },
+        ],
+      },
+    ]
+  );
+
+  assert.equal(result.proposedAssignments.length, 1);
+  assert.equal(result.proposedAssignments[0].availabilityOverride, true);
 });
 
 test("local matching prefers available volunteers over higher-scoring overrides", () => {

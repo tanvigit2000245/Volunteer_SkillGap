@@ -5,6 +5,7 @@ import LocationsTab from './locations/LocationsTab.jsx';
 import VolunteersTab from './volunteers/VolunteersTab.jsx';
 import ReportsTab from './reports/ReportsTab.jsx';
 import AdminTab from './admin/AdminTab.jsx';
+import AssignmentRosterTab from './admin/AssignmentRosterTab.jsx';
 import VolunteerProfileTab from './volunteers/VolunteerProfileTab.jsx';
 import DashboardLayout from './layout/DashboardLayout.jsx';
 import MetricsCards from './overview/MetricsCards.jsx';
@@ -62,6 +63,8 @@ function mapDbLocation(l, coveragePct = 0, hasAlert = false, alertMessage = '') 
     siteCode: l.siteCode || `${initials}-${String(l._id || '').slice(-3).toUpperCase()}`,
     name: l.name,
     city: l.city || l.address || '',
+    startDate: l.date,
+    endDate: l.endDate || l.date,
     shiftStart: l.shiftStart,
     shiftEnd: l.shiftEnd,
     coverage: coveragePct,
@@ -97,8 +100,11 @@ const getShiftCategory = (location) => {
 
 const filterLocationsForView = (locations, filters) =>
   locations.filter((location) => {
-    const rawDate = location.rawData?.date || location.date;
-    if (filters.date && getLocationDateValue(rawDate) !== filters.date) {
+    const rawStartDate = location.rawData?.date || location.startDate || location.date;
+    const rawEndDate = location.rawData?.endDate || location.endDate || rawStartDate;
+    const startDate = getLocationDateValue(rawStartDate);
+    const endDate = getLocationDateValue(rawEndDate);
+    if (filters.date && (filters.date < startDate || filters.date > endDate)) {
       return false;
     }
     if (filters.region !== 'All Regions' && location.city !== filters.region) return false;
@@ -197,6 +203,7 @@ export default function AuthenticatedView() {
   const [loadingCandidates, setLoadingCandidates] = useState(true);
   const [isGeneratingPlan, setIsGeneratingPlan] = useState(false);
   const [assignmentDataVersion, setAssignmentDataVersion] = useState(0);
+  const autoAssigningRequirementRef = useRef('');
 
   // ── Volunteer profile ─────────────────────────────────────────────────────
   const [volunteerProfile, setVolunteerProfile] = useState({
@@ -225,7 +232,8 @@ export default function AuthenticatedView() {
     name: '',
     address: '',
     city: '',
-    date: new Date().toISOString().slice(0, 10),
+    startDate: new Date().toISOString().slice(0, 10),
+    endDate: new Date().toISOString().slice(0, 10),
     shiftStart: '09:00',
     shiftEnd: '17:00',
     requiredSkills: '',
@@ -666,26 +674,24 @@ export default function AuthenticatedView() {
     setAssignmentEndTime(requirement.endTime || location.shiftEnd || '17:00');
   };
 
-  // ── Auto-resolve all skill gaps via backend deployment plan ───────────────
-  const handleAutoFillSkillGap = async () => {
-    const selectedLocation = locations.find(
-      (location) => String(location.id) === String(selectedLocationId)
-    );
-    const selectedRequirement = selectedLocation?.requirements.find(
-      (requirement) => String(requirement._id) === String(selectedRequirementId)
-    );
-    if (!selectedLocation || !selectedRequirement) {
-      showToast('Select an active assignment before generating a deployment plan.', 'error');
+  async function autoAssignRequirement(selectedLocation, selectedRequirement) {
+    if (!isCoordinator || !selectedLocation || !selectedRequirement) return;
+    if (selectedRequirement.status === 'COMPLETED') return;
+
+    const requiredCount = Math.max(1, Number(selectedRequirement.requiredCount) || 1);
+    const assignedCount = Number(selectedRequirement.activeAssignedCount) || 0;
+    if (assignedCount >= requiredCount) return;
+
+    const assignmentKey = `${selectedLocation.id}:${selectedRequirement._id}`;
+    if (autoAssigningRequirementRef.current) {
+      if (autoAssigningRequirementRef.current === assignmentKey) return;
+      showToast('An assignment is already being generated. Please wait and select again.', 'error');
       return;
     }
 
-    if (selectedRequirement.status === 'COMPLETED') {
-      showToast('This assignment is already complete.', 'error');
-      return;
-    }
-
+    autoAssigningRequirementRef.current = assignmentKey;
+    setIsGeneratingPlan(true);
     try {
-      setIsGeneratingPlan(true);
       const res = await generateDeploymentPlan({
         locationIds: [selectedLocation.id],
         requirementId: selectedRequirement._id,
@@ -697,35 +703,65 @@ export default function AuthenticatedView() {
       const run = result?.run || result;
       if (run?._id) {
         setDeploymentRuns((prev) => [run, ...prev.filter((item) => item._id !== run._id)]);
-        showToast(
-          result?.assignments?.length
-            ? `Plan generated and ${result.assignments.length} volunteer(s) assigned.`
-            : 'Plan generated; no additional eligible volunteers were available.'
-        );
       }
 
-      const locationsResponse = await getAllLocations();
       const gaps = result?.skillGaps || [];
-      setLocations((locationsResponse?.data || []).map((location) => {
-        const mappedLocation = mapDbLocation(location);
-        const locationGaps = gaps.filter(
-          (gap) => String(gap.location?._id || gap.location) === String(mappedLocation.id)
+      const assigned = result?.assignments?.length || 0;
+      const selectedGap = gaps.find(
+        (gap) => String(gap.requirementId?._id || gap.requirementId) === String(selectedRequirement._id)
+      );
+      const gapExplanation = selectedGap?.explanation?.description;
+      showToast(
+        assigned
+          ? `Automatically assigned ${assigned} best-match volunteer${assigned === 1 ? '' : 's'} to ${selectedRequirement.task}.`
+          : `No eligible volunteers could be assigned to ${selectedRequirement.task}.${gapExplanation ? ` ${gapExplanation}` : ''}`,
+        assigned ? 'success' : 'error'
+      );
+
+      try {
+        const locationsResponse = await getAllLocations();
+        setLocations((locationsResponse?.data || []).map((location) => {
+          const mappedLocation = mapDbLocation(location);
+          const locationGaps = gaps.filter(
+            (gap) => String(gap.location?._id || gap.location) === String(mappedLocation.id)
+          );
+          return {
+            ...mappedLocation,
+            hasAlert: locationGaps.length > 0,
+            alertMessage: locationGaps
+              .map((gap) => `${gap.requiredSkill}: ${gap.explanation?.description || `Short ${gap.shortage} volunteer(s).`}`)
+              .join(' '),
+          };
+        }));
+        setMetrics((prev) => ({ ...prev, activeSkillGaps: gaps.length }));
+        setAssignmentDataVersion((version) => version + 1);
+      } catch (refreshError) {
+        showToast(
+          `Assignment was processed, but the dashboard could not refresh: ${refreshError?.response?.data?.message || refreshError.message}`,
+          'error'
         );
-        return {
-          ...mappedLocation,
-          hasAlert: locationGaps.length > 0,
-          alertMessage: locationGaps
-            .map((gap) => `Critical shortage: ${gap.requiredSkill}. Short ${gap.shortage} volunteer(s).`)
-            .join(' '),
-        };
-      }));
-      setMetrics((prev) => ({ ...prev, activeSkillGaps: gaps.length }));
-      setAssignmentDataVersion((version) => version + 1);
+      }
     } catch (e) {
-      showToast(`Plan generation error: ${e?.response?.data?.message || e.message}`, 'error');
+      showToast(`Automatic assignment failed: ${e?.response?.data?.message || e.message}`, 'error');
     } finally {
+      autoAssigningRequirementRef.current = '';
       setIsGeneratingPlan(false);
     }
+  };
+
+  // ── Auto-resolve the selected assignment's skill gap ──────────────────────
+  const handleAutoFillSkillGap = async () => {
+    const selectedLocation = locations.find(
+      (location) => String(location.id) === String(selectedLocationId)
+    );
+    const selectedRequirement = selectedLocation?.requirements.find(
+      (requirement) => String(requirement._id) === String(selectedRequirementId)
+    );
+    if (!selectedLocation || !selectedRequirement) {
+      showToast('Select an active assignment before generating a deployment plan.', 'error');
+      return;
+    }
+    await autoAssignRequirement(selectedLocation, selectedRequirement);
   };
 
   // ── Create location ────────────────────────────────────────────────────────
@@ -742,6 +778,14 @@ export default function AuthenticatedView() {
     }
     if (skillsToSubmit.length === 0) {
       showToast('Please add at least one required skill.', 'error');
+      return;
+    }
+    if (
+      !newLocationForm.startDate ||
+      !newLocationForm.endDate ||
+      newLocationForm.endDate < newLocationForm.startDate
+    ) {
+      showToast('Choose an ending date on or after the starting date.', 'error');
       return;
     }
 
@@ -761,13 +805,19 @@ export default function AuthenticatedView() {
         name: newLocationForm.name,
         address: newLocationForm.address || newLocationForm.city || 'Community Center',
         city: newLocationForm.city || 'Unknown City',
-        date: newLocationForm.date,
+        date: newLocationForm.startDate,
+        endDate: newLocationForm.endDate,
         shiftStart: newLocationForm.shiftStart,
         shiftEnd: newLocationForm.shiftEnd,
         requirements,
       });
       const newLoc = mapDbLocation(
-        created?.data || { _id: Date.now().toString(), ...newLocationForm, requirements },
+        created?.data || {
+          _id: Date.now().toString(),
+          ...newLocationForm,
+          date: newLocationForm.startDate,
+          requirements,
+        },
         0,
         true,
         `Need ${totalVolunteers} volunteer(s) with ${skillsToSubmit.join(', ')}.`
@@ -778,7 +828,8 @@ export default function AuthenticatedView() {
         name: '',
         address: '',
         city: '',
-        date: new Date().toISOString().slice(0, 10),
+        startDate: new Date().toISOString().slice(0, 10),
+        endDate: new Date().toISOString().slice(0, 10),
         shiftStart: '09:00',
         shiftEnd: '17:00',
         requiredSkills: '',
@@ -840,10 +891,11 @@ export default function AuthenticatedView() {
 
   const dashboardProps = {
     candidateFilter, candidates, deploymentRuns, handleAddSkill, handleAssignCandidate,
-    handleCompleteRequirement, handleDeassignVolunteer, handleRemoveSkill, handleUpdateRequiredCount,
+    handleAutoFillSkillGap, handleCompleteRequirement, handleDeassignVolunteer, handleRemoveSkill,
+    handleUpdateRequiredCount,
     handleUpdateAssignmentProgress,
     handleSaveVolunteerProfile, handleSelectLocation, handleSelectRequirement, handleToggleCoordinator, isCoordinator,
-    loadingCandidates, loadingLocations, loadingUsers, locations: viewLocations, newSkillInput, savingSkills,
+    isGeneratingPlan, loadingCandidates, loadingLocations, loadingUsers, locations: viewLocations, newSkillInput, savingSkills,
     assignmentDataVersion,
     setActiveTab, setCandidateFilter, setIsLocationModalOpen: handleOpenLocationModal, setNewSkillInput, showToast,
     selectedLocationId, selectedRequirementId, assignmentStartTime, assignmentEndTime,
@@ -868,21 +920,28 @@ export default function AuthenticatedView() {
 
   return (
     <DashboardLayout sidebarProps={sidebarProps} headerProps={headerProps} toast={toast}>
-      <MetricsCards metrics={viewMetrics} pendingPlans={pendingPlans} />
-      <OptimizationResults
-        showRecommendations={showRecommendations}
-        optimizationResult={optimizationResult}
-        candidates={candidates}
-        handleAutoFillSkillGap={handleAutoFillSkillGap}
-        selectedAssignmentTitle={selectedAnalysisRequirement?.task}
-        canGeneratePlan={Boolean(
-          selectedAnalysisLocation &&
-          selectedAnalysisRequirement &&
-          selectedAnalysisRequirement.status !== 'COMPLETED'
-        )}
-        isGeneratingPlan={isGeneratingPlan}
-      />
+      {activeTab !== 'assignments' && (
+        <>
+          <MetricsCards metrics={viewMetrics} pendingPlans={pendingPlans} />
+          <OptimizationResults
+            showRecommendations={showRecommendations}
+            optimizationResult={optimizationResult}
+            candidates={candidates}
+            handleAutoFillSkillGap={handleAutoFillSkillGap}
+            selectedAssignmentTitle={selectedAnalysisRequirement?.task}
+            canGeneratePlan={Boolean(
+              selectedAnalysisLocation &&
+              selectedAnalysisRequirement &&
+              selectedAnalysisRequirement.status !== 'COMPLETED'
+            )}
+            isGeneratingPlan={isGeneratingPlan}
+          />
+        </>
+      )}
       {activeTab === 'planner' && <PlannerTab {...dashboardProps} />}
+      {activeTab === 'assignments' && isAdmin && (
+        <AssignmentRosterTab locations={locations} loadingLocations={loadingLocations} />
+      )}
       {activeTab === 'admin' && <AdminTab {...dashboardProps} />}
       {activeTab === 'my_portal' && <VolunteerProfileTab {...dashboardProps} />}
       {activeTab === 'locations' && <LocationsTab {...dashboardProps} />}

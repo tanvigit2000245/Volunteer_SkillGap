@@ -142,13 +142,13 @@ export const resolveAssignmentSchedule = (durationDays = 5, assignedAt = new Dat
 export const expirePastAssignments = async (now = new Date()) => {
   const activeAssignments = await Assignment.find({
     status: { $in: ACTIVE_ASSIGNMENT_STATUSES },
-  }).populate("location", "date shiftEnd");
+  }).populate("location", "date endDate shiftEnd");
 
   const expiredIds = activeAssignments
     .filter((assignment) => {
       if (assignment.expiresAt) return now.getTime() >= assignment.expiresAt.getTime();
       return assignment.location && assignmentWindowHasEnded(
-        assignment.location.date,
+        assignment.location.endDate || assignment.location.date,
         assignment.endTime || assignment.location.shiftEnd,
         now
       );
@@ -168,15 +168,20 @@ const getOverlappingAssignments = async (volunteerId, location, startTime, endTi
   const assignments = await Assignment.find({
     volunteer: volunteerId,
     status: { $in: ACTIVE_ASSIGNMENT_STATUSES },
-  }).populate("location", "date shiftStart shiftEnd");
+  }).populate("location", "date endDate shiftStart shiftEnd");
 
   const targetDate = new Date(location.date).toISOString().slice(0, 10);
+  const targetEndDate = new Date(location.endDate || location.date).toISOString().slice(0, 10);
   const targetStart = assignmentStartsAt(location.date, startTime);
   return assignments.filter((assignment) => {
     if (!assignment.location) return false;
     if (assignment.expiresAt && targetStart && targetStart < assignment.expiresAt) return true;
+
     const assignmentDate = new Date(assignment.location.date).toISOString().slice(0, 10);
-    if (assignmentDate !== targetDate) return false;
+    const assignmentEndDate = new Date(
+      assignment.location.endDate || assignment.location.date
+    ).toISOString().slice(0, 10);
+    if (assignmentDate > targetEndDate || assignmentEndDate < targetDate) return false;
     const currentStart = assignment.startTime || assignment.location.shiftStart;
     const currentEnd = assignment.endTime || assignment.location.shiftEnd;
     return assignmentTimeOverlaps(startTime, endTime, currentStart, currentEnd);
@@ -196,7 +201,14 @@ const getActiveRequirementAssignments = async (locationId, requirementId, startT
   });
 };
 
-const getVolunteerCandidates = async ({ location, requirement, startTime, endTime, excludedIds }) => {
+const getVolunteerCandidates = async ({
+  location,
+  requirement,
+  startTime,
+  endTime,
+  excludedIds,
+  busyUntilByVolunteerId,
+}) => {
   const volunteers = await Volunteer.find().populate("user", "fullName email role");
   return volunteers
     .filter((volunteer) => volunteer.user?.role === "volunteer")
@@ -206,7 +218,9 @@ const getVolunteerCandidates = async ({ location, requirement, startTime, endTim
         requirement,
         location.date,
         startTime,
-        endTime
+        endTime,
+        undefined,
+        location.endDate || location.date
       );
       const failureReasons = [...evaluation.failureReasons];
       const assignmentBlocker = excludedIds.get(volunteer._id.toString());
@@ -237,6 +251,10 @@ const getVolunteerCandidates = async ({ location, requirement, startTime, endTim
         isEligible: failureReasons.length === 0,
         canOverrideAvailability: isAvailabilityOnlyConflict(failureReasons),
         failureReasons,
+        busyUntil:
+          busyUntilByVolunteerId.get(volunteer._id.toString()) ||
+          volunteer.busyUntil ||
+          null,
         scoreBreakdown: score.scoreBreakdown,
       };
     })
@@ -282,11 +300,20 @@ export const getRequirementAssignmentData = async ({
       "ALREADY_ASSIGNED_TO_THIS_TASK",
     ])
   );
+  const busyUntilByVolunteerId = new Map(
+    assignments
+      .filter((assignment) => assignment.expiresAt)
+      .map((assignment) => [
+        assignment.volunteer?._id?.toString(),
+        assignment.expiresAt,
+      ])
+  );
 
   const otherAssignments = await Assignment.find({
     status: { $in: ACTIVE_ASSIGNMENT_STATUSES },
-  }).populate("location", "date shiftStart shiftEnd");
+  }).populate("location", "date endDate shiftStart shiftEnd");
   const targetDate = new Date(location.date).toISOString().slice(0, 10);
+  const targetEndDate = new Date(location.endDate || location.date).toISOString().slice(0, 10);
   const targetStart = assignmentStartsAt(location.date, times.startTime);
   for (const assignment of otherAssignments) {
     if (!assignment.location) continue;
@@ -296,19 +323,31 @@ export const getRequirementAssignmentData = async ({
     const holdsVolunteerUntilExpiry =
       assignment.expiresAt && targetStart && targetStart < assignment.expiresAt;
     const assignmentDate = new Date(assignment.location.date).toISOString().slice(0, 10);
-    const conflictsWithWorkWindow = assignmentDate === targetDate && assignmentTimeOverlaps(
-      times.startTime,
-      times.endTime,
-      assignment.startTime || assignment.location.shiftStart,
-      assignment.endTime || assignment.location.shiftEnd
-    );
+    const assignmentEndDate = new Date(
+      assignment.location.endDate || assignment.location.date
+    ).toISOString().slice(0, 10);
+    const overlapsDateRange = assignmentDate <= targetEndDate && assignmentEndDate >= targetDate;
+    const conflictsWithWorkWindow = overlapsDateRange && assignmentTimeOverlaps(
+        times.startTime,
+        times.endTime,
+        assignment.startTime || assignment.location.shiftStart,
+        assignment.endTime || assignment.location.shiftEnd
+      );
     if (sameRequirement || holdsVolunteerUntilExpiry || conflictsWithWorkWindow) {
+      const volunteerId = assignment.volunteer.toString();
       excludedIds.set(
-        assignment.volunteer.toString(),
+        volunteerId,
         sameRequirement
           ? "ALREADY_ASSIGNED_TO_THIS_TASK"
           : "VOLUNTEER_COMMITTED_TO_ACTIVE_ASSIGNMENT"
       );
+      if (
+        assignment.expiresAt &&
+        (!busyUntilByVolunteerId.has(volunteerId) ||
+          assignment.expiresAt > busyUntilByVolunteerId.get(volunteerId))
+      ) {
+        busyUntilByVolunteerId.set(volunteerId, assignment.expiresAt);
+      }
     }
   }
 
@@ -317,6 +356,7 @@ export const getRequirementAssignmentData = async ({
     requirement,
     ...times,
     excludedIds,
+    busyUntilByVolunteerId,
   });
 
   const overlappingAssignments = await getActiveRequirementAssignments(
@@ -334,6 +374,71 @@ export const getRequirementAssignmentData = async ({
     assignedCount: overlappingAssignments.length,
     startTime: times.startTime,
     endTime: times.endTime,
+  };
+};
+
+export const getAdminAssignmentRoster = async (locationId, skillName = "") => {
+  const location = await Location.findById(locationId);
+  if (!location) throw createError("Location not found.", 404);
+
+  const requirements = location.requirements || [];
+  const requirementById = new Map(
+    requirements.map((requirement) => [requirement._id.toString(), requirement])
+  );
+  const skills = [...new Set(
+    requirements
+      .map((requirement) => requirement.requiredSkill?.trim())
+      .filter(Boolean)
+  )];
+  const normalizedSkill = skillName.trim().toLowerCase();
+  if (normalizedSkill && !skills.some((skill) => skill.toLowerCase() === normalizedSkill)) {
+    throw createError("Skill is not defined for this location.", 400);
+  }
+
+  const assignments = await Assignment.find({ location: location._id })
+    .populate(ASSIGNMENT_POPULATE)
+    .sort({ createdAt: -1 });
+
+  const roster = assignments.flatMap((assignment) => {
+    const requirement =
+      requirementById.get(assignment.requirementId?.toString()) ||
+      requirements.find((item) => item.task === assignment.task);
+    const requiredSkill = requirement?.requiredSkill || "";
+    if (normalizedSkill && requiredSkill.toLowerCase() !== normalizedSkill) return [];
+
+    return [{
+      id: assignment._id,
+      volunteer: {
+        id: assignment.volunteer?._id || null,
+        name: assignment.volunteer?.user?.fullName || "Volunteer profile unavailable",
+        email: assignment.volunteer?.user?.email || "",
+        skills: (assignment.volunteer?.skills || []).map((item) => ({
+          name: item.skillName || item.skill,
+          proficiency: item.proficiency,
+        })),
+      },
+      skill: requiredSkill || "Unspecified",
+      task: assignment.task || requirement?.task || "Assignment",
+      status: assignment.status,
+      startTime: assignment.startTime || requirement?.startTime || location.shiftStart,
+      endTime: assignment.endTime || requirement?.endTime || location.shiftEnd,
+      durationDays: assignment.durationDays,
+      assignedAt: assignment.assignedAt || assignment.createdAt,
+      expiresAt: assignment.expiresAt,
+      completedAt: assignment.completedAt,
+    }];
+  });
+
+  return {
+    location: {
+      id: location._id,
+      name: location.name,
+      city: location.city || location.address || "",
+      date: location.date,
+      endDate: location.endDate || location.date,
+    },
+    skills,
+    assignments: roster,
   };
 };
 
@@ -368,7 +473,9 @@ export const createManualAssignment = async ({
     requirement,
     location.date,
     times.startTime,
-    times.endTime
+    times.endTime,
+    undefined,
+    location.endDate || location.date
   );
   const availabilityOverride =
     allowAvailabilityOverride &&

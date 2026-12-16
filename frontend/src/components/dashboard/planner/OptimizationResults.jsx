@@ -58,7 +58,7 @@ const OptimizationResults = ({
           className="px-5 py-2.5 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-600 hover:to-teal-600 text-white font-extrabold text-xs shadow-lg shadow-teal-500/20 transition-all flex items-center gap-2 shrink-0 active:scale-95 disabled:cursor-not-allowed disabled:opacity-60"
         >
           {isGeneratingPlan ? <Cpu size={16} className="animate-spin" /> : <CheckCircle2 size={16} />}
-          <span>{isGeneratingPlan ? 'Generating…' : 'Generate Plan for Selected Assignment'}</span>
+          <span>{isGeneratingPlan ? 'Assigning…' : 'Retry Auto-Assignment'}</span>
         </button>
       </div>
 

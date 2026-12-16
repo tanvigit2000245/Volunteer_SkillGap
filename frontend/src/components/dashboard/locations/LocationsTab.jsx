@@ -1,6 +1,15 @@
 import React from 'react';
 import { Plus, Loader2, ArrowUpRight, CheckCircle2 } from 'lucide-react';
 
+const formatLocationDate = (value) => {
+  const parsedDate = new Date(value);
+  if (Number.isNaN(parsedDate.getTime())) return 'Date unavailable';
+  const dateText = typeof value === 'string' ? value.slice(0, 10) : parsedDate.toISOString().slice(0, 10);
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateText);
+  if (!match) return 'Date unavailable';
+  return new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3])).toLocaleDateString();
+};
+
 /** Extracted from AuthenticatedView. Shared state remains owned by the parent. */
 export default function LocationsTab(props) {
   const {
@@ -74,6 +83,13 @@ export default function LocationsTab(props) {
                   </div>
                   <h3 className="text-base font-bold text-slate-900">{loc.name}</h3>
                   {loc.city && <p className="text-xs text-slate-400 mt-0.5">{loc.city}</p>}
+                  <p className="text-xs text-slate-500 mt-1">
+                    {formatLocationDate(loc.startDate || loc.rawData?.date)}
+                    {' – '}
+                    {formatLocationDate(loc.endDate || loc.rawData?.date || loc.startDate)}
+                    {' · '}
+                    Daily {loc.shiftStart}–{loc.shiftEnd}
+                  </p>
 
                   {matchesVolunteer && (
                     <div className="mt-2.5 px-2.5 py-1 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs font-bold flex items-center gap-1.5">

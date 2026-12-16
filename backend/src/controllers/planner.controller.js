@@ -10,7 +10,7 @@ import {
   runConstraintMatching,
   getCandidatesForLocation,
   calculateWeightedMatchScore,
-  checkAvailabilityDetailed,
+  checkAvailabilityForDateRange,
 } from "../services/matching.service.js";
 import Location from "../models/Location.js";
 import Volunteer from "../models/Volunteer.js";
@@ -263,7 +263,7 @@ export const assignVolunteer = async (req, res) => {
     }
 
     // Check if the shift has already concluded
-    if (isDeploymentOver(location.date, location.shiftEnd)) {
+    if (isDeploymentOver(location.date, location.shiftEnd, location.endDate)) {
       return res.status(400).json({
         success: false,
         message: "Cannot assign candidate: this deployment site's shift date and time has already ended.",
@@ -306,13 +306,15 @@ export const assignVolunteer = async (req, res) => {
       volunteer: volunteerId,
       location: { $ne: locationId },
       status: { $in: ["PROPOSED", "CONFIRMED"] },
-    }).populate("location", "name date shiftStart shiftEnd");
+    }).populate("location", "name date endDate shiftStart shiftEnd");
 
     const crossSiteConflict = activeAssignments.find((a) => {
       if (!a.location) return false;
       if (!a.location?.date || !locDateStr) return true;
-      const otherDateStr = new Date(a.location.date).toISOString().split("T")[0];
-      return otherDateStr === locDateStr;
+      const otherStart = new Date(a.location.date).toISOString().split("T")[0];
+      const otherEnd = new Date(a.location.endDate || a.location.date).toISOString().split("T")[0];
+      const locationEnd = new Date(location.endDate || location.date).toISOString().split("T")[0];
+      return otherStart <= locationEnd && otherEnd >= locDateStr;
     });
 
     if (crossSiteConflict) {
@@ -325,7 +327,13 @@ export const assignVolunteer = async (req, res) => {
     // 3. Compute score breakdown
     const volSkill = (volunteer.skills || []).find((s) => s.skillName || s.skill);
     const prof = volSkill?.proficiency || 3;
-    const availRes = checkAvailabilityDetailed(volunteer, location.date, location.shiftStart, location.shiftEnd);
+    const availRes = checkAvailabilityForDateRange(
+      volunteer,
+      location.date,
+      location.endDate || location.date,
+      location.shiftStart,
+      location.shiftEnd
+    );
     const scoring = calculateWeightedMatchScore(volunteer, location, reqDoc || { minProficiency: 1 }, prof, availRes);
 
     // 4. Save assignment in MongoDB
@@ -376,7 +384,7 @@ export const assignBestCandidates = async (req, res) => {
       return res.status(404).json({ success: false, message: "Location not found" });
     }
 
-    if (isDeploymentOver(location.date, location.shiftEnd)) {
+    if (isDeploymentOver(location.date, location.shiftEnd, location.endDate)) {
       return res.status(400).json({
         success: false,
         message: "Cannot assign: deployment shift has already ended.",

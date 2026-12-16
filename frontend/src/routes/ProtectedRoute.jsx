@@ -11,8 +11,7 @@ export default function ProtectedRoute({ children, allowedRoles }) {
   const location = useLocation();
 
   if (!user) {
-    // Redirect to auth page with state so user can return after logging in
-    return <Navigate to="/auth" state={{ from: location }} replace />;
+    return <Navigate to="/" state={{ from: location }} replace />;
   }
 
   // If specific roles are required, ensure the user has one of them
