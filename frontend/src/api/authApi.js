@@ -20,7 +20,7 @@ export const logoutUser = async () => {
   try {
     const response = await api.post("/auth/logout");
     return response.data;
-  } catch (e) {
+  } catch {
     return { success: true };
   }
 };

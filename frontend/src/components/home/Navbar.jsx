@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useContext } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { Menu, X, ChevronDown, Heart, LogOut, LayoutDashboard, User } from 'lucide-react';
-import { AuthContext } from '../../context/AuthContext';
+import { Menu, X, ChevronDown, Heart, LogOut, LayoutDashboard } from 'lucide-react';
+import { AuthContext } from '../../context/authContextInstance.js';
 
 export default function Navbar() {
   const navigate = useNavigate();

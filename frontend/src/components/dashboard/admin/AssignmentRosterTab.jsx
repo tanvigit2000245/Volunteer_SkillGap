@@ -16,61 +16,14 @@ const statusClass = (status) => {
 };
 
 const AssignmentRosterTab = ({ locations = [], loadingLocations = false }) => {
-  const [locationId, setLocationId] = useState('');
+  const [selectedLocationId, setSelectedLocationId] = useState('');
   const [skill, setSkill] = useState('');
-  const [roster, setRoster] = useState(null);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState('');
-
-  useEffect(() => {
-    if (locations.length === 0) {
-      setLocationId('');
-      return;
-    }
-
-    setLocationId((current) =>
-      locations.some((location) => String(location.id) === current)
-        ? current
-        : String(locations[0].id)
-    );
-  }, [locations]);
-
-  useEffect(() => {
-    setSkill('');
-  }, [locationId]);
-
-  useEffect(() => {
-    if (!locationId) {
-      setRoster(null);
-      return undefined;
-    }
-
-    let active = true;
-    setLoading(true);
-    setError('');
-    getAdminAssignmentRoster(locationId, skill)
-      .then((response) => {
-        if (active) setRoster(response?.data || null);
-      })
-      .catch((requestError) => {
-        if (active) {
-          setRoster(null);
-          setError(
-            requestError?.response?.data?.message ||
-            requestError.message ||
-            'Could not load assigned volunteers.'
-          );
-        }
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
-
-    return () => {
-      active = false;
-    };
-  }, [locationId, skill]);
-
+  const [rosterResult, setRosterResult] = useState({ key: '', data: null, error: '' });
+  const locationId = locations.some(
+    (location) => String(location.id) === selectedLocationId
+  )
+    ? selectedLocationId
+    : String(locations[0]?.id || '');
   const selectedLocation = locations.find(
     (location) => String(location.id) === locationId
   );
@@ -79,6 +32,43 @@ const AssignmentRosterTab = ({ locations = [], loadingLocations = false }) => {
       .map((requirement) => requirement.requiredSkill?.trim())
       .filter(Boolean)
   )];
+  const selectedSkill = skills.includes(skill) ? skill : '';
+  const requestKey = `${locationId}:${selectedSkill}`;
+
+  useEffect(() => {
+    if (!locationId) return undefined;
+
+    let active = true;
+    getAdminAssignmentRoster(locationId, selectedSkill)
+      .then((response) => {
+        if (active) {
+          setRosterResult({
+            key: requestKey,
+            data: response?.data || null,
+            error: '',
+          });
+        }
+      })
+      .catch((requestError) => {
+        if (active) {
+          setRosterResult({
+            key: requestKey,
+            data: null,
+            error: requestError?.response?.data?.message ||
+              requestError.message ||
+              'Could not load assigned volunteers.',
+          });
+        }
+      })
+
+    return () => {
+      active = false;
+    };
+  }, [locationId, requestKey, selectedSkill]);
+
+  const loading = Boolean(locationId && rosterResult.key !== requestKey);
+  const error = rosterResult.key === requestKey ? rosterResult.error : '';
+  const roster = rosterResult.key === requestKey ? rosterResult.data : null;
   const assignments = roster?.assignments || [];
 
   return (
@@ -99,7 +89,10 @@ const AssignmentRosterTab = ({ locations = [], loadingLocations = false }) => {
           <select
             aria-label="Select location"
             value={locationId}
-            onChange={(event) => setLocationId(event.target.value)}
+            onChange={(event) => {
+              setSelectedLocationId(event.target.value);
+              setSkill('');
+            }}
             disabled={loadingLocations || locations.length === 0}
             className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm font-medium text-slate-800 focus:border-indigo-500 focus:outline-none"
           >
@@ -118,7 +111,7 @@ const AssignmentRosterTab = ({ locations = [], loadingLocations = false }) => {
           <span className="text-xs font-bold uppercase tracking-wide text-slate-500">Required skill</span>
           <select
             aria-label="Filter by skill"
-            value={skill}
+            value={selectedSkill}
             onChange={(event) => setSkill(event.target.value)}
             disabled={!locationId || skills.length === 0}
             className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm font-medium text-slate-800 focus:border-indigo-500 focus:outline-none"

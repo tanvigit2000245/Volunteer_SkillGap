@@ -11,7 +11,7 @@ import DashboardLayout from './layout/DashboardLayout.jsx';
 import MetricsCards from './overview/MetricsCards.jsx';
 import OptimizationResults from './planner/OptimizationResults.jsx';
 import CreateLocationModal from './locations/CreateLocationModal.jsx';
-import { AuthContext } from '../../context/AuthContext';
+import { AuthContext } from '../../context/authContextInstance.js';
 import { getAllLocations, createLocation, updateRequirement } from '../../api/locationApi';
 import { getAllVolunteers, getMyProfile, updateMyProfile, createVolunteerProfile } from '../../api/volunteerApi';
 import {
@@ -373,7 +373,7 @@ export default function AuthenticatedView() {
               experienceYears: profRes.data.experienceYears || 0,
             });
           }
-        } catch (_) { /* Ignore optional profile fetch failures. */ }
+        } catch { /* Ignore optional profile fetch failures. */ }
       }
     };
 
