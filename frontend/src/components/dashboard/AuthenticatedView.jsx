@@ -90,6 +90,15 @@ const getLocationDateValue = (rawDate) => {
   return `${date.getFullYear()}-${month}-${day}`;
 };
 
+const getTodayDateInputValue = () => {
+  const date = new Date();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${date.getFullYear()}-${month}-${day}`;
+};
+
+const INITIAL_LOCATION_DATE = getTodayDateInputValue();
+
 const getShiftCategory = (location) => {
   const match = /^([01]\d|2[0-3]):[0-5]\d$/.exec(location.shiftStart || '');
   if (!match) return '';
@@ -232,8 +241,8 @@ export default function AuthenticatedView() {
     name: '',
     address: '',
     city: '',
-    startDate: new Date().toISOString().slice(0, 10),
-    endDate: new Date().toISOString().slice(0, 10),
+    startDate: INITIAL_LOCATION_DATE,
+    endDate: INITIAL_LOCATION_DATE,
     shiftStart: '09:00',
     shiftEnd: '17:00',
     requiredSkills: '',
@@ -241,6 +250,7 @@ export default function AuthenticatedView() {
     requiredVolunteers: 4,
     tier: 'Tier 2',
   });
+  const [minimumLocationDate, setMinimumLocationDate] = useState('');
   const [availableSkills, setAvailableSkills] = useState([]);
   const [loadingSkills, setLoadingSkills] = useState(false);
 
@@ -250,6 +260,13 @@ export default function AuthenticatedView() {
   const isVolunteer = user?.role === 'volunteer';
 
   const handleOpenLocationModal = async () => {
+    const today = getTodayDateInputValue();
+    setMinimumLocationDate(today);
+    setNewLocationForm((current) => ({
+      ...current,
+      startDate: current.startDate < today ? today : current.startDate,
+      endDate: current.endDate < today ? today : current.endDate,
+    }));
     setIsLocationModalOpen(true);
     setLoadingSkills(true);
     try {
@@ -261,6 +278,16 @@ export default function AuthenticatedView() {
       setLoadingSkills(false);
     }
   };
+
+  useEffect(() => {
+    const updateMinimumDate = () => setMinimumLocationDate(getTodayDateInputValue());
+    const initialUpdate = window.setTimeout(updateMinimumDate, 0);
+    const dailyUpdate = window.setInterval(updateMinimumDate, 60_000);
+    return () => {
+      window.clearTimeout(initialUpdate);
+      window.clearInterval(dailyUpdate);
+    };
+  }, []);
 
   const handleAddCustomSkill = async (name) => {
     const response = await createSkill(name);
@@ -788,6 +815,10 @@ export default function AuthenticatedView() {
       showToast('Choose an ending date on or after the starting date.', 'error');
       return;
     }
+    if (newLocationForm.startDate < getTodayDateInputValue()) {
+      showToast('The starting date cannot be in the past.', 'error');
+      return;
+    }
 
     const totalVolunteers = Math.max(1, Number(newLocationForm.requiredVolunteers) || 1);
     const baseCount = Math.floor(totalVolunteers / skillsToSubmit.length);
@@ -828,8 +859,8 @@ export default function AuthenticatedView() {
         name: '',
         address: '',
         city: '',
-        startDate: new Date().toISOString().slice(0, 10),
-        endDate: new Date().toISOString().slice(0, 10),
+        startDate: getTodayDateInputValue(),
+        endDate: getTodayDateInputValue(),
         shiftStart: '09:00',
         shiftEnd: '17:00',
         requiredSkills: '',
@@ -952,6 +983,7 @@ export default function AuthenticatedView() {
         onClose={() => setIsLocationModalOpen(false)}
         newLocationForm={newLocationForm}
         setNewLocationForm={setNewLocationForm}
+        minDate={minimumLocationDate}
         handleCreateLocation={handleCreateLocation}
         availableSkills={availableSkills}
         loadingSkills={loadingSkills}

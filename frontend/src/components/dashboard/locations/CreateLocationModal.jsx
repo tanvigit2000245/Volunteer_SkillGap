@@ -7,6 +7,7 @@ const CreateLocationModal = ({
   onClose,
   newLocationForm,
   setNewLocationForm,
+  minDate,
   handleCreateLocation,
   availableSkills,
   loadingSkills,
@@ -153,6 +154,7 @@ const CreateLocationModal = ({
               <input
                 type="date"
                 required
+                min={minDate || undefined}
                 value={newLocationForm.startDate || ''}
                 onChange={(event) => handleChange('startDate', event.target.value)}
                 className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 focus:outline-none focus:border-indigo-500 font-medium"

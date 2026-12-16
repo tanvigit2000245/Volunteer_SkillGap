@@ -37,6 +37,13 @@ const createMockReqRes = (body = {}, method = "POST") => {
   return { req, res, next, getResponse: () => ({ status: statusResult, json: jsonResult, nextCalled }) };
 };
 
+const formatLocalDate = (date) => {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+};
+
 test("validateRegister: blocks missing required fields", () => {
   const { req, res, next, getResponse } = createMockReqRes({
     email: "test@example.com",
@@ -128,9 +135,10 @@ test("validateLocation: requires name, date, shiftStart, and shiftEnd on POST", 
 });
 
 test("validateLocation: rejects fractional volunteer headcounts", () => {
+  const today = formatLocalDate(new Date());
   const { req, res, next, getResponse } = createMockReqRes({
     name: "Shelter A",
-    date: "2026-12-01",
+    date: today,
     shiftStart: "09:00",
     shiftEnd: "17:00",
     requirements: [
@@ -150,10 +158,13 @@ test("validateLocation: rejects fractional volunteer headcounts", () => {
 });
 
 test("validateLocation: rejects an ending date before the starting date", () => {
+  const today = new Date();
+  const tomorrow = new Date(today);
+  tomorrow.setDate(tomorrow.getDate() + 1);
   const { req, res, next, getResponse } = createMockReqRes({
     name: "Shelter A",
-    date: "2026-12-02",
-    endDate: "2026-12-01",
+    date: formatLocalDate(tomorrow),
+    endDate: formatLocalDate(today),
     shiftStart: "09:00",
     shiftEnd: "17:00",
   });
@@ -163,6 +174,41 @@ test("validateLocation: rejects an ending date before the starting date", () => 
   assert.equal(result.status, 400);
   assert.match(result.json.message, /ending date cannot be before/i);
   assert.equal(result.nextCalled, false);
+});
+
+test("validateLocation: rejects a past starting date when creating a location", () => {
+  const yesterday = new Date();
+  yesterday.setDate(yesterday.getDate() - 1);
+  const pastDate = formatLocalDate(yesterday);
+  const { req, res, next, getResponse } = createMockReqRes({
+    name: "Past Shelter",
+    date: pastDate,
+    endDate: pastDate,
+    shiftStart: "09:00",
+    shiftEnd: "17:00",
+  });
+
+  validateLocation(req, res, next);
+
+  const result = getResponse();
+  assert.equal(result.status, 400);
+  assert.match(result.json.message, /starting date cannot be in the past/i);
+  assert.equal(result.nextCalled, false);
+});
+
+test("validateLocation: allows today's date when creating a location", () => {
+  const today = formatLocalDate(new Date());
+  const { req, res, next, getResponse } = createMockReqRes({
+    name: "Today's Shelter",
+    date: today,
+    endDate: today,
+    shiftStart: "09:00",
+    shiftEnd: "17:00",
+  });
+
+  validateLocation(req, res, next);
+
+  assert.equal(getResponse().nextCalled, true);
 });
 
 test("validateSkill: rejects a blank skill name", () => {
