@@ -1,3 +1,10 @@
+const formatLocalDate = (date) => {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+};
+
 export const validateLocation = (req, res, next) => {
   const { name, date, endDate, shiftStart, shiftEnd, status, requirements } = req.body;
 
@@ -8,6 +15,13 @@ export const validateLocation = (req, res, next) => {
     }
     if (!date || isNaN(Date.parse(date))) {
       return res.status(400).json({ success: false, message: "A valid operational date is required" });
+    }
+    const submittedDate = String(date).slice(0, 10);
+    if (submittedDate < formatLocalDate(new Date())) {
+      return res.status(400).json({
+        success: false,
+        message: "The starting date cannot be in the past.",
+      });
     }
     if (endDate !== undefined && isNaN(Date.parse(endDate))) {
       return res.status(400).json({ success: false, message: "A valid ending date is required" });
