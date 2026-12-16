@@ -2,6 +2,7 @@ import {
   completeRequirement,
   createManualAssignment,
   deassignVolunteer,
+  getAdminAssignmentRoster,
   getRequirementAssignmentData,
 } from "../services/assignment.service.js";
 
@@ -28,6 +29,33 @@ export const getCandidates = async (req, res) => {
     });
   } catch (error) {
     return sendAssignmentError(res, error, "Failed to retrieve assignment candidates");
+  }
+};
+
+export const getAdminRoster = async (req, res) => {
+  const { locationId, skill = "" } = req.query;
+  if (typeof locationId !== "string" || !/^[a-f\d]{24}$/i.test(locationId)) {
+    return res.status(400).json({
+      success: false,
+      message: "A valid locationId is required.",
+    });
+  }
+  if (typeof skill !== "string") {
+    return res.status(400).json({
+      success: false,
+      message: "Skill must be a string.",
+    });
+  }
+
+  try {
+    const data = await getAdminAssignmentRoster(locationId, skill);
+    return res.status(200).json({
+      success: true,
+      message: "Location assignment roster retrieved successfully.",
+      data,
+    });
+  } catch (error) {
+    return sendAssignmentError(res, error, "Failed to retrieve location assignment roster");
   }
 };
 

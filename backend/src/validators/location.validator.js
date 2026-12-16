@@ -1,5 +1,5 @@
 export const validateLocation = (req, res, next) => {
-  const { name, date, shiftStart, shiftEnd, status, requirements } = req.body;
+  const { name, date, endDate, shiftStart, shiftEnd, status, requirements } = req.body;
 
   // On POST (creation), name, date, shiftStart, shiftEnd are mandatory
   if (req.method === "POST") {
@@ -8,6 +8,12 @@ export const validateLocation = (req, res, next) => {
     }
     if (!date || isNaN(Date.parse(date))) {
       return res.status(400).json({ success: false, message: "A valid operational date is required" });
+    }
+    if (endDate !== undefined && isNaN(Date.parse(endDate))) {
+      return res.status(400).json({ success: false, message: "A valid ending date is required" });
+    }
+    if (endDate && new Date(endDate) < new Date(date)) {
+      return res.status(400).json({ success: false, message: "The ending date cannot be before the starting date" });
     }
     if (!shiftStart || typeof shiftStart !== "string" || !shiftStart.trim()) {
       return res.status(400).json({ success: false, message: "shiftStart time is required (e.g., '09:00')" });
@@ -24,6 +30,14 @@ export const validateLocation = (req, res, next) => {
 
   if (date !== undefined && isNaN(Date.parse(date))) {
     return res.status(400).json({ success: false, message: "A valid operational date is required" });
+  }
+
+  if (endDate !== undefined && isNaN(Date.parse(endDate))) {
+    return res.status(400).json({ success: false, message: "A valid ending date is required" });
+  }
+
+  if (date !== undefined && endDate !== undefined && new Date(endDate) < new Date(date)) {
+    return res.status(400).json({ success: false, message: "The ending date cannot be before the starting date" });
   }
 
   if (status !== undefined && !["UPCOMING", "ACTIVE", "COMPLETED", "CANCELLED"].includes(status)) {

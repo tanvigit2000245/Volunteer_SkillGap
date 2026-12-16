@@ -41,7 +41,7 @@ The **Volunteer Skill-Gap Deployment Planner** detects skill gaps, recommends va
                  ┌──────────────────────────────────────┐
                  │     3. Constraint-Matching Engine    │
                  │  - Filter ineligible (Hard rules)    │
-                 │  - Score valid candidates (Soft prefs│
+                 │  - Score valid candidates(Soft prefs)│
                  │  - Detect unfulfilled requirements   │
                  └───────┬──────────────────────┬───────┘
                          │                      │
@@ -217,7 +217,7 @@ npm install
 ### Environment Configuration
 Create a `.env` file in the `backend/` directory:
 ```env
-PORT=8081
+PORT=8080
 MONGO_URI=mongodb+srv://<username>:<password>@cluster.mongodb.net/volunteer_planner
 JWT_SECRET=your_jwt_access_secret_key_here
 JWT_EXPIRES_IN=60m

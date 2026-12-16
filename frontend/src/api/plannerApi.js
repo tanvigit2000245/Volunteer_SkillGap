@@ -44,6 +44,13 @@ export const getAssignmentCandidates = async (
   return response.data;
 };
 
+export const getAdminAssignmentRoster = async (locationId, skill) => {
+  const response = await api.get("/planner/admin/assignment-roster", {
+    params: { locationId, skill: skill || undefined },
+  });
+  return response.data;
+};
+
 export const assignVolunteerToRequirement = async (assignmentData) => {
   const response = await api.post("/planner/assignments", assignmentData);
   return response.data;

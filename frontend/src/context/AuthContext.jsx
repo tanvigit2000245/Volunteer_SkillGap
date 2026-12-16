@@ -59,8 +59,16 @@ export const AuthProvider = ({ children }) => {
             setUser(refreshedUser);
           }
         }
-      } catch (_) {
-        // Token refresh failed or no cookie; user remains logged in if local session exists
+      } catch (error) {
+        if (error?.response?.status === 401) {
+          setUser(null);
+          setToken(null);
+          localStorage.removeItem('volunplan_user');
+          localStorage.removeItem('user');
+          localStorage.removeItem('volunplan_token');
+          localStorage.removeItem('accessToken');
+          sessionStorage.clear();
+        }
       }
     })();
   }, []);
@@ -99,11 +107,6 @@ export const AuthProvider = ({ children }) => {
   };
 
   const logout = async () => {
-    try {
-      await authApi.logout();
-    } catch (_) {
-      // Ignore network errors on logout
-    }
     setUser(null);
     setToken(null);
     localStorage.removeItem('volunplan_user');
@@ -111,6 +114,12 @@ export const AuthProvider = ({ children }) => {
     localStorage.removeItem('accessToken');
     localStorage.removeItem('user');
     sessionStorage.clear();
+
+    try {
+      await authApi.logout();
+    } catch (_) {
+      // Ignore network errors on logout
+    }
   };
 
   return (

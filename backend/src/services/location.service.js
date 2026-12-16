@@ -1,38 +1,146 @@
 import Location from "../models/Location.js";
 import Assignment from "../models/Assignment.js";
+import DeploymentRun from "../models/DeploymentRun.js";
 import { expirePastAssignments } from "./assignment.service.js";
 
 /**
- * Checks whether a location's deployment date and shift end time has passed.
+ * Checks whether a location's inclusive end date and daily shift have passed.
  */
-export const isDeploymentOver = (date, shiftEnd) => {
-  if (!date) return false;
-  const d = new Date(date);
+export const isDeploymentOver = (date, shiftEnd, endDate = date, now = new Date()) => {
+  if (!date || !(endDate || date)) return false;
+  const d = new Date(endDate || date);
   if (isNaN(d.getTime())) return false;
 
-  const now = new Date();
   const dateStr = d.toISOString().split("T")[0]; // "YYYY-MM-DD"
-  const [year, month, day] = dateStr.split("-").map(Number);
-  const [endHours, endMinutes] = (shiftEnd || "17:00")
-    .split(":")
-    .map((v) => parseInt(v, 10) || 0);
+  const endTime = /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(shiftEnd || "")
+    ? shiftEnd
+    : "17:00";
+  const shiftEndTimestamp = new Date(`${dateStr}T${endTime}:00.000Z`);
 
-  // Construct shift end timestamp in local system time
-  const shiftEndTimestamp = new Date(year, month - 1, day, endHours, endMinutes, 0, 0);
+  return now.getTime() >= shiftEndTimestamp.getTime();
+};
 
-  return now.getTime() > shiftEndTimestamp.getTime();
+const getLocationEndDate = (location) => location.endDate || location.date;
+
+export const reopenCompletedLocations = async (now = new Date()) => {
+  const startOfUtcDay = new Date(
+    Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate())
+  );
+  const completedLocations = await Location.find({
+    status: "COMPLETED",
+    $or: [
+      { endDate: { $gte: startOfUtcDay } },
+      { endDate: { $in: [null] }, date: { $gte: startOfUtcDay } },
+    ],
+  });
+  const locationsToReopen = completedLocations
+    .map((location) => {
+      const startDate = new Date(location.date);
+      if (Number.isNaN(startDate.getTime())) return null;
+
+      const startDateText = startDate.toISOString().split("T")[0];
+      const startTime = location.shiftStart;
+      if (!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(startTime || "")) return null;
+
+      const startTimestamp = new Date(`${startDateText}T${startTime}:00.000Z`);
+      if (isDeploymentOver(location.date, location.shiftEnd, getLocationEndDate(location), now)) {
+        return null;
+      }
+
+      return {
+        location,
+        status: now.getTime() >= startTimestamp.getTime() ? "ACTIVE" : "UPCOMING",
+      };
+    })
+    .filter(Boolean);
+
+  await Promise.all(
+    locationsToReopen.map(({ location, status }) =>
+      Location.updateOne({ _id: location._id }, { $set: { status } })
+    )
+  );
+
+  return locationsToReopen.length;
+};
+
+export const reopenCompletedAssignments = async (now = new Date()) => {
+  const completedAssignments = await Assignment.find({
+    status: "COMPLETED",
+    expiresAt: { $gt: now },
+  }).populate("location", "status requirements");
+  const assignmentIds = completedAssignments
+    .filter((assignment) => {
+      const location = assignment.location;
+      if (!location || location.status === "CANCELLED" || !assignment.requirementId) return false;
+
+      const requirement = (location.requirements || []).find(
+        (item) => String(item._id) === String(assignment.requirementId)
+      );
+      return requirement && requirement.status !== "COMPLETED";
+    })
+    .map((assignment) => assignment._id);
+
+  if (assignmentIds.length > 0) {
+    await Assignment.updateMany(
+      {
+        _id: { $in: assignmentIds },
+        status: "COMPLETED",
+        expiresAt: { $gt: now },
+      },
+      {
+        $set: { status: "CONFIRMED" },
+        $unset: { completedAt: "" },
+      }
+    );
+  }
+
+  return assignmentIds.length;
+};
+
+export const selectLocationsForDashboard = (locations, now = new Date()) => {
+  const activeLocations = [];
+  const cancelledLocations = [];
+  const expiredLocations = [];
+
+  for (const location of locations) {
+    if (location.status === "CANCELLED") {
+      cancelledLocations.push(location);
+    } else if (
+      location.status === "COMPLETED" ||
+      isDeploymentOver(location.date, location.shiftEnd, getLocationEndDate(location), now)
+    ) {
+      expiredLocations.push(location);
+    } else {
+      activeLocations.push(location);
+    }
+  }
+
+  expiredLocations.sort(
+    (left, right) =>
+      new Date(getLocationEndDate(right)).getTime() -
+      new Date(getLocationEndDate(left)).getTime()
+  );
+  return [...activeLocations, ...cancelledLocations, ...expiredLocations.slice(0, 5)].sort(
+    (left, right) =>
+      new Date(getLocationEndDate(right)).getTime() -
+      new Date(getLocationEndDate(left)).getTime()
+  );
 };
 
 /**
  * Expires assignments by their configured duration and marks past locations completed.
  */
-export const releaseExpiredAssignments = async () => {
-  const releasedCount = await expirePastAssignments();
+export const releaseExpiredAssignments = async (now = new Date()) => {
+  const reopenedLocationsCount = await reopenCompletedLocations(now);
+  const reopenedAssignmentsCount = await reopenCompletedAssignments(now);
+  const releasedCount = await expirePastAssignments(now);
   const activeLocations = await Location.find({
     status: { $in: ["UPCOMING", "ACTIVE"] },
   });
   const expiredLocationIds = activeLocations
-    .filter((location) => isDeploymentOver(location.date, location.shiftEnd))
+    .filter((location) =>
+      isDeploymentOver(location.date, location.shiftEnd, getLocationEndDate(location), now)
+    )
     .map((location) => location._id);
 
   if (expiredLocationIds.length > 0) {
@@ -45,6 +153,8 @@ export const releaseExpiredAssignments = async () => {
   return {
     releasedCount,
     completedLocationsCount: expiredLocationIds.length,
+    reopenedLocationsCount,
+    reopenedAssignmentsCount,
   };
 };
 
@@ -52,7 +162,13 @@ export const releaseExpiredAssignments = async () => {
  * Create a new service location with optional operational requirements
  */
 export const createLocation = async (data) => {
-  return Location.create(data);
+  const locationData = { ...data, endDate: data.endDate || data.date };
+  if (new Date(locationData.endDate) < new Date(locationData.date)) {
+    const error = new Error("The ending date cannot be before the starting date.");
+    error.statusCode = 400;
+    throw error;
+  }
+  return Location.create(locationData);
 };
 
 export const withActiveAssignmentCounts = (locations, assignments) => {
@@ -100,21 +216,54 @@ export const getAllLocations = async (query = {}) => {
   if (date) {
     const targetDate = new Date(date);
     const nextDate = new Date(date);
-    nextDate.setDate(nextDate.getDate() + 1);
-    filter.date = { $gte: targetDate, $lt: nextDate };
+    nextDate.setUTCDate(nextDate.getUTCDate() + 1);
+    filter.date = { $lt: nextDate };
+    filter.$and = [
+      {
+        $or: [
+          { endDate: { $gte: targetDate } },
+          { endDate: { $in: [null] }, date: { $gte: targetDate } },
+        ],
+      },
+    ];
   }
 
+  let selectedLocations;
+  if (!status) {
+    const [activeLocations, cancelledLocations, expiredLocations, legacyExpiredLocations] = await Promise.all([
+      Location.find({
+        ...filter,
+        status: { $in: ["UPCOMING", "ACTIVE"] },
+      }).sort({ date: -1, createdAt: -1 }),
+      Location.find({ ...filter, status: "CANCELLED" }).sort({ date: -1, createdAt: -1 }),
+      Location.find({
+        ...filter,
+        status: "COMPLETED",
+        endDate: { $exists: true, $ne: null },
+      })
+        .sort({ endDate: -1, date: -1, createdAt: -1 })
+        .limit(5),
+      Location.find({ ...filter, status: "COMPLETED", endDate: { $in: [null] } })
+        .sort({ date: -1, createdAt: -1 })
+        .limit(5),
+    ]);
+    selectedLocations = selectLocationsForDashboard([
+      ...activeLocations,
+      ...cancelledLocations,
+      ...expiredLocations,
+      ...legacyExpiredLocations,
+    ]);
+  } else {
+    const matchingLocations = await Location.find(filter).sort({ date: -1, createdAt: -1 });
+    selectedLocations = selectLocationsForDashboard(matchingLocations);
+  }
+  const total = selectedLocations.length;
   const pageNum = Math.max(1, parseInt(page, 10) || 1);
   const limitNum = Math.min(100, Math.max(1, parseInt(limit, 10) || 20));
-  const skip = (pageNum - 1) * limitNum;
-
-  const [locations, total] = await Promise.all([
-    Location.find(filter)
-      .sort({ date: 1, shiftStart: 1 })
-      .skip(skip)
-      .limit(limitNum),
-    Location.countDocuments(filter),
-  ]);
+  const hasPagination = query.page !== undefined || query.limit !== undefined;
+  const locations = hasPagination
+    ? selectedLocations.slice((pageNum - 1) * limitNum, pageNum * limitNum)
+    : selectedLocations;
   const assignments = locations.length > 0
     ? await Assignment.find({
         location: { $in: locations.map((location) => location._id) },
@@ -155,7 +304,7 @@ export const getAllLocations = async (query = {}) => {
       total,
       page: pageNum,
       limit: limitNum,
-      totalPages: Math.ceil(total / limitNum),
+      totalPages: hasPagination ? Math.ceil(total / limitNum) : 1,
     },
   };
 };
@@ -171,6 +320,17 @@ export const getLocationById = async (id) => {
  * Update location details
  */
 export const updateLocation = async (id, data) => {
+  const currentLocation = await Location.findById(id);
+  if (!currentLocation) return null;
+
+  const startDate = data.date || currentLocation.date;
+  const endDate = data.endDate || currentLocation.endDate || startDate;
+  if (new Date(endDate) < new Date(startDate)) {
+    const error = new Error("The ending date cannot be before the starting date.");
+    error.statusCode = 400;
+    throw error;
+  }
+
   return Location.findByIdAndUpdate(id, { $set: data }, { new: true, runValidators: true });
 };
 
@@ -178,6 +338,36 @@ export const updateLocation = async (id, data) => {
  * Delete a location
  */
 export const deleteLocation = async (id) => {
+  const location = await Location.findById(id);
+  if (!location) return null;
+
+  const locationAssignments = await Assignment.find({ location: id })
+    .select("run")
+    .lean();
+  const activeAssignmentFilter = {
+    location: id,
+    status: { $in: ["PROPOSED", "CONFIRMED"] },
+  };
+  await Assignment.updateMany(activeAssignmentFilter, {
+    $set: { status: "CANCELLED" },
+  });
+
+  const runIds = new Set(
+    locationAssignments
+      .map((assignment) => assignment.run?.toString())
+      .filter(Boolean)
+  );
+  for (const runId of runIds) {
+    const activeAssignmentCount = await Assignment.countDocuments({
+      run: runId,
+      status: { $in: ["PROPOSED", "CONFIRMED"] },
+    });
+    await DeploymentRun.updateOne(
+      { _id: runId },
+      { $set: { "summary.totalAssignedHeadcount": activeAssignmentCount } }
+    );
+  }
+
   return Location.findByIdAndDelete(id);
 };
 

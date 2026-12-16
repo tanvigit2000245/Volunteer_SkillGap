@@ -146,15 +146,26 @@ const CreateLocationModal = ({
             />
           </div>
 
-          {/* Date and shift timing */}
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+          {/* Date range and shift timing */}
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div>
-              <label className="text-slate-600 block mb-1">Deployment Date *</label>
+              <label className="text-slate-600 block mb-1">Starting Date *</label>
               <input
                 type="date"
                 required
-                value={newLocationForm.date || ''}
-                onChange={(event) => handleChange('date', event.target.value)}
+                value={newLocationForm.startDate || ''}
+                onChange={(event) => handleChange('startDate', event.target.value)}
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 focus:outline-none focus:border-indigo-500 font-medium"
+              />
+            </div>
+            <div>
+              <label className="text-slate-600 block mb-1">Ending Date *</label>
+              <input
+                type="date"
+                required
+                min={newLocationForm.startDate || undefined}
+                value={newLocationForm.endDate || ''}
+                onChange={(event) => handleChange('endDate', event.target.value)}
                 className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 focus:outline-none focus:border-indigo-500 font-medium"
               />
             </div>

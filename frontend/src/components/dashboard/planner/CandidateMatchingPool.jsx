@@ -3,6 +3,30 @@ import { Clock3, Loader2, Users, UserRoundCheck } from 'lucide-react';
 import { getAssignmentCandidates } from '../../../api/plannerApi';
 
 const EMPTY_ASSIGNMENTS = [];
+const DAY_IN_MS = 24 * 60 * 60 * 1000;
+
+const formatReleaseCountdown = (expiresAt, now) => {
+  const expiry = new Date(expiresAt);
+  if (Number.isNaN(expiry.getTime())) return 'release date unavailable';
+
+  const daysRemaining = Math.max(0, Math.ceil((expiry.getTime() - now) / DAY_IN_MS));
+  if (daysRemaining === 0) return `free now (${expiry.toLocaleString()})`;
+  return `free in ${daysRemaining} day${daysRemaining === 1 ? '' : 's'} (${expiry.toLocaleString()})`;
+};
+
+const getVolunteerBusyMessage = (volunteer, now) => {
+  const reason = volunteer.failureReasons.find((item) =>
+    ['ALREADY_ASSIGNED_TO_THIS_TASK', 'VOLUNTEER_COMMITTED_TO_ACTIVE_ASSIGNMENT'].includes(item)
+  );
+  if (!reason) return '';
+
+  const message = reason === 'ALREADY_ASSIGNED_TO_THIS_TASK'
+    ? 'Already assigned to this task'
+    : 'Already engaged in another assignment';
+  return volunteer.busyUntil
+    ? `${message}; ${formatReleaseCountdown(volunteer.busyUntil, now)}.`
+    : `${message}.`;
+};
 
 const CandidateMatchingPool = ({
   locations,
@@ -15,13 +39,16 @@ const CandidateMatchingPool = ({
   handleAssignCandidate,
   handleDeassignVolunteer,
   handleCompleteRequirement,
+  handleAutoFillSkillGap,
   handleUpdateRequiredCount,
   handleUpdateAssignmentProgress,
+  isGeneratingPlan,
   isCoordinator,
 }) => {
   const [poolResult, setPoolResult] = useState({ key: '', data: null, error: '' });
   const [pendingAction, setPendingAction] = useState('');
   const [refreshKey, setRefreshKey] = useState(0);
+  const [currentTime, setCurrentTime] = useState(Date.now());
   const [durationDays, setDurationDays] = useState(5);
   const [requiredCountDraftState, setRequiredCountDraftState] = useState({ key: '', value: '' });
   const [savingRequiredCount, setSavingRequiredCount] = useState(false);
@@ -56,6 +83,11 @@ const CandidateMatchingPool = ({
   const hasActiveAssignments = assignedVolunteers.some((item) =>
     ['PROPOSED', 'CONFIRMED'].includes(item.status)
   );
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setCurrentTime(Date.now()), 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   useEffect(() => {
     if (!selectedLocationId || !selectedRequirementId) {
@@ -212,14 +244,31 @@ const CandidateMatchingPool = ({
           {isCompleted ? (
             <span className="px-3 py-1 rounded-full bg-slate-100 text-slate-600 text-xs font-bold">COMPLETED</span>
           ) : isCoordinator ? (
-            <button
-              type="button"
-              onClick={completeAssignment}
-              disabled={pendingAction !== ''}
-              className="px-3 py-2 rounded-xl border border-emerald-200 bg-emerald-50 text-emerald-700 text-xs font-bold hover:bg-emerald-100 disabled:opacity-50"
-            >
-              Mark assignment complete
-            </button>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={handleAutoFillSkillGap}
+                disabled={
+                  loadingPool ||
+                  pendingAction !== '' ||
+                  isGeneratingPlan ||
+                  isAtCapacity
+                }
+                className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-3 py-2 text-xs font-bold text-white hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {isGeneratingPlan
+                  ? <><Loader2 size={14} className="animate-spin" /> Assigning…</>
+                  : <><Users size={14} /> Auto-assign best matches</>}
+              </button>
+              <button
+                type="button"
+                onClick={completeAssignment}
+                disabled={pendingAction !== '' || isGeneratingPlan}
+                className="px-3 py-2 rounded-xl border border-emerald-200 bg-emerald-50 text-emerald-700 text-xs font-bold hover:bg-emerald-100 disabled:opacity-50"
+              >
+                Mark assignment complete
+              </button>
+            </div>
           ) : null}
         </div>
 
@@ -340,8 +389,9 @@ const CandidateMatchingPool = ({
                       {assignment.startTime || startTime}–{assignment.endTime || endTime}
                       {' · '}Coordinator: {assignmentCoordinator}
                       {' · '}{assignment.durationDays} days
-                      {' · '}{assignment.status}
-                      {assignment.expiresAt && ` · Releases ${new Date(assignment.expiresAt).toLocaleString()}`}
+                      {' · '}{isActive ? 'ENGAGED' : assignment.status}
+                      {isActive && assignment.expiresAt &&
+                        ` · ${formatReleaseCountdown(assignment.expiresAt, currentTime)}`}
                     </p>
                     {assignment.warnings?.length > 0 && (
                       <p className="mt-1 text-[11px] font-medium text-amber-700">
@@ -401,9 +451,10 @@ const CandidateMatchingPool = ({
                 </p>
                 {!volunteer.isEligible && (
                   <p className="mt-1 text-[11px] font-medium text-amber-700">
-                    {volunteer.canOverrideAvailability
-                      ? 'Availability does not cover this shift; coordinator override is available.'
-                      : `Cannot assign: ${volunteer.failureReasons.map((reason) => reason.toLowerCase().replace(/_/g, ' ')).join(' · ')}`}
+                    {getVolunteerBusyMessage(volunteer, currentTime) ||
+                      (volunteer.canOverrideAvailability
+                        ? 'Availability does not cover this shift; coordinator override is available.'
+                        : `Cannot assign: ${volunteer.failureReasons.map((reason) => reason.toLowerCase().replace(/_/g, ' ')).join(' · ')}`)}
                   </p>
                 )}
                 <div className="flex flex-wrap gap-1.5 mt-2">
@@ -414,18 +465,26 @@ const CandidateMatchingPool = ({
                   ))}
                 </div>
               </div>
-              {isCoordinator &&
-                (volunteer.isEligible || volunteer.canOverrideAvailability) &&
-                !isCompleted &&
-                !isAtCapacity && (
+              {isCoordinator && !isCompleted && (
                 <button
                   type="button"
                   onClick={() => assignVolunteer(volunteer.id, volunteer.canOverrideAvailability)}
-                  disabled={pendingAction !== '' || !Number.isInteger(Number(durationDays)) || Number(durationDays) < 1 || Number(durationDays) > 365}
-                  className="px-5 py-2.5 rounded-full bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs disabled:opacity-50"
+                  disabled={
+                    pendingAction !== '' ||
+                    !Number.isInteger(Number(durationDays)) ||
+                    Number(durationDays) < 1 ||
+                    Number(durationDays) > 365 ||
+                    isAtCapacity ||
+                    !(volunteer.isEligible || volunteer.canOverrideAvailability)
+                  }
+                  className="px-5 py-2.5 rounded-full bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   {pendingAction === volunteer.id
                     ? 'Assigning…'
+                    : isAtCapacity
+                      ? 'Assignment fully staffed'
+                      : !(volunteer.isEligible || volunteer.canOverrideAvailability)
+                        ? 'Not eligible'
                     : volunteer.canOverrideAvailability
                       ? 'Assign despite availability'
                       : 'Assign volunteer'}

@@ -76,7 +76,7 @@ const LocationRequirements = ({
       ) : (
         <>
           <p className="px-1 text-[11px] text-slate-500">
-            Select a location, then select an assignment to manage its volunteers.
+            Select an assignment, then use Auto-assign best matches to fill its open volunteer slots.
           </p>
           {activeLocations.map((loc) => {
             const isSelectedLocation = loc.id === selectedLocationId;

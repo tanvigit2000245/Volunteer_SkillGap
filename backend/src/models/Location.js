@@ -94,6 +94,13 @@ const locationSchema = new Schema(
       required: [true, "Deployment date is required"],
       index: true,
     },
+    endDate: {
+      type: Date,
+      default() {
+        return this.date;
+      },
+      index: true,
+    },
     shiftStart: {
       type: String,
       required: [true, "Shift start time is required (e.g., '09:00')"],

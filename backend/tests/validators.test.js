@@ -149,6 +149,22 @@ test("validateLocation: rejects fractional volunteer headcounts", () => {
   assert.strictEqual(result.nextCalled, false);
 });
 
+test("validateLocation: rejects an ending date before the starting date", () => {
+  const { req, res, next, getResponse } = createMockReqRes({
+    name: "Shelter A",
+    date: "2026-12-02",
+    endDate: "2026-12-01",
+    shiftStart: "09:00",
+    shiftEnd: "17:00",
+  });
+
+  validateLocation(req, res, next);
+  const result = getResponse();
+  assert.equal(result.status, 400);
+  assert.match(result.json.message, /ending date cannot be before/i);
+  assert.equal(result.nextCalled, false);
+});
+
 test("validateSkill: rejects a blank skill name", () => {
   const { req, res, next, getResponse } = createMockReqRes({ name: "  " });
 

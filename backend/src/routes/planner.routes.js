@@ -16,6 +16,7 @@ import {
   complete,
   deassign,
   getCandidates,
+  getAdminRoster,
 } from "../controllers/assignment.controller.js";
 import { protect, restrictTo } from "../middleware/auth.middleware.js";
 
@@ -26,6 +27,9 @@ router.use(protect);
 
 // Get skill-matched candidates for a specific location (accessible to all authenticated users)
 router.get("/candidates/:locationId", getLocationCandidates);
+
+// Assignment roster is sensitive and only available to admins.
+router.get("/admin/assignment-roster", restrictTo("admin"), getAdminRoster);
 
 // Coordinator & Admin only actions
 router.use(restrictTo("admin", "coordinator"));

@@ -61,6 +61,166 @@ class TestVolunteerOptimizationSolver(unittest.TestCase):
         self.assertEqual(response.stats.globalCoverageRate, 100.0)
         self.assertGreater(response.proposedAssignments[0].matchScore, 70.0)
 
+    def test_exact_qualified_skill_wins_over_earlier_related_skill(self):
+        requirement = RequirementData(
+            id="req-exact-skill",
+            task="First Aid Support",
+            requiredSkill="First Aid",
+            minProficiency=3,
+            requiredCount=1,
+        )
+        location = LocationData(
+            id="loc-exact-skill",
+            name="Community Centre",
+            date=self.sample_date,
+            shiftStart=self.sample_shift_start,
+            shiftEnd=self.sample_shift_end,
+            requirements=[requirement],
+        )
+        volunteer = VolunteerData(
+            id="vol-exact-skill",
+            skills=[
+                VolunteerSkill(skill="Medical Advanced", proficiency=1),
+                VolunteerSkill(skill="First Aid", proficiency=4),
+            ],
+            availability=[
+                AvailabilitySlot(
+                    date=self.sample_date,
+                    startTime="08:00",
+                    endTime="14:00",
+                )
+            ],
+        )
+
+        response = solve_global_assignment(
+            OptimizationRequest(locations=[location], volunteers=[volunteer])
+        )
+
+        self.assertEqual(len(response.proposedAssignments), 1)
+        self.assertEqual(response.proposedAssignments[0].volunteerId, "vol-exact-skill")
+
+    def test_optional_language_does_not_block_qualified_volunteer(self):
+        requirement = RequirementData(
+            id="req-optional-language",
+            task="Teaching Support",
+            requiredSkill="Teaching",
+            requiredLanguage="English",
+            isLanguageMandatory=False,
+            requiredCount=1,
+        )
+        location = LocationData(
+            id="loc-optional-language",
+            name="Community Centre",
+            date=self.sample_date,
+            shiftStart=self.sample_shift_start,
+            shiftEnd=self.sample_shift_end,
+            requirements=[requirement],
+        )
+        volunteer = VolunteerData(
+            id="vol-optional-language",
+            skills=[VolunteerSkill(skill="Teaching", proficiency=4)],
+            availability=[
+                AvailabilitySlot(
+                    date=self.sample_date,
+                    startTime="08:00",
+                    endTime="14:00",
+                )
+            ],
+        )
+
+        response = solve_global_assignment(
+            OptimizationRequest(locations=[location], volunteers=[volunteer])
+        )
+
+        self.assertEqual(len(response.proposedAssignments), 1)
+        self.assertEqual(response.proposedAssignments[0].volunteerId, "vol-optional-language")
+
+    def test_mandatory_language_still_blocks_missing_language(self):
+        requirement = RequirementData(
+            id="req-mandatory-language",
+            task="Teaching Support",
+            requiredSkill="Teaching",
+            requiredLanguage="English",
+            isLanguageMandatory=True,
+            requiredCount=1,
+        )
+        location = LocationData(
+            id="loc-mandatory-language",
+            name="Community Centre",
+            date=self.sample_date,
+            shiftStart=self.sample_shift_start,
+            shiftEnd=self.sample_shift_end,
+            requirements=[requirement],
+        )
+        volunteer = VolunteerData(
+            id="vol-mandatory-language",
+            skills=[VolunteerSkill(skill="Teaching", proficiency=4)],
+            availability=[
+                AvailabilitySlot(
+                    date=self.sample_date,
+                    startTime="08:00",
+                    endTime="14:00",
+                )
+            ],
+        )
+
+        response = solve_global_assignment(
+            OptimizationRequest(locations=[location], volunteers=[volunteer])
+        )
+
+        self.assertEqual(len(response.proposedAssignments), 0)
+        self.assertIn(
+            "MISSING_MANDATORY_LANGUAGE",
+            response.detectedSkillGaps[0].explanation.reasonCodes,
+        )
+
+    def test_multi_day_location_requires_availability_for_every_date(self):
+        requirement = RequirementData(
+            id="req-range",
+            task="First Aid",
+            requiredSkill="First Aid",
+            requiredCount=1,
+        )
+        location = LocationData(
+            id="loc-range",
+            name="Multi-day Relief Center",
+            date="2026-11-01",
+            endDate="2026-11-02",
+            shiftStart="09:00",
+            shiftEnd="13:00",
+            requirements=[requirement],
+        )
+        volunteer = VolunteerData(
+            id="vol-range",
+            skills=[VolunteerSkill(skill="First Aid", proficiency=4)],
+            availability=[
+                AvailabilitySlot(
+                    date="2026-11-01",
+                    startTime="08:00",
+                    endTime="14:00",
+                )
+            ],
+        )
+
+        response = solve_global_assignment(
+            OptimizationRequest(locations=[location], volunteers=[volunteer])
+        )
+
+        self.assertEqual(len(response.proposedAssignments), 1)
+        self.assertTrue(response.proposedAssignments[0].availabilityOverride)
+
+        volunteer.availability.append(
+            AvailabilitySlot(
+                date="2026-11-02",
+                startTime="08:00",
+                endTime="14:00",
+            )
+        )
+        response = solve_global_assignment(
+            OptimizationRequest(locations=[location], volunteers=[volunteer])
+        )
+        self.assertFalse(response.proposedAssignments[0].availabilityOverride)
+
     def test_global_milp_avoids_greedy_starvation(self):
         """
         Critical test:
@@ -253,6 +413,47 @@ class TestVolunteerOptimizationSolver(unittest.TestCase):
 
         self.assertEqual(len(response.proposedAssignments), 1)
         self.assertEqual(response.proposedAssignments[0].volunteerId, "vol-override")
+        self.assertTrue(response.proposedAssignments[0].availabilityOverride)
+
+    def test_availability_override_can_assign_a_qualified_nonlocal_volunteer(self):
+        requirement = RequirementData(
+            id="req-nonlocal-override",
+            task="Construction Support",
+            requiredSkill="Construction",
+            minProficiency=3,
+            requiredCount=1,
+        )
+        location = LocationData(
+            id="loc-nonlocal-override",
+            name="Construction Site",
+            city="Site City",
+            date=self.sample_date,
+            shiftStart="09:00",
+            shiftEnd="13:00",
+            requirements=[requirement],
+        )
+        volunteer = VolunteerData(
+            id="vol-nonlocal-override",
+            homeAddress="Volunteer City",
+            skills=[VolunteerSkill(skill="Construction", proficiency=4)],
+            availability=[
+                AvailabilitySlot(
+                    date="2026-11-02",
+                    startTime="09:00",
+                    endTime="13:00",
+                )
+            ],
+        )
+
+        response = solve_global_assignment(
+            OptimizationRequest(locations=[location], volunteers=[volunteer])
+        )
+
+        self.assertEqual(len(response.proposedAssignments), 1)
+        self.assertEqual(
+            response.proposedAssignments[0].volunteerId,
+            "vol-nonlocal-override",
+        )
         self.assertTrue(response.proposedAssignments[0].availabilityOverride)
         self.assertEqual(len(response.detectedSkillGaps), 0)
 

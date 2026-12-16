@@ -11,6 +11,7 @@ import {
   MapPin,
   FileSpreadsheet,
   Layers,
+  ClipboardList,
 } from 'lucide-react';
 
 const Sidebar = ({
@@ -101,17 +102,31 @@ const Sidebar = ({
 
         {/* Admin */}
         {isAdmin && (
-          <button
-            onClick={() => setActiveTab('admin')}
-            className={`w-11 h-11 rounded-2xl flex items-center justify-center transition-all ${
-              activeTab === 'admin'
-                ? 'bg-purple-50 text-purple-700 shadow-inner border border-purple-200/70'
-                : 'text-purple-400 hover:text-purple-600 hover:bg-purple-50/50'
-            }`}
-            title="Admin Role Manager"
-          >
-            <Shield size={20} />
-          </button>
+          <>
+            <button
+              onClick={() => setActiveTab('assignments')}
+              className={`w-11 h-11 rounded-2xl flex items-center justify-center transition-all ${
+                activeTab === 'assignments'
+                  ? 'bg-indigo-50 text-indigo-700 shadow-inner border border-indigo-200/70'
+                  : 'text-indigo-400 hover:text-indigo-600 hover:bg-indigo-50/50'
+              }`}
+              title="Volunteer Assignments"
+              aria-label="Volunteer Assignments"
+            >
+              <ClipboardList size={20} />
+            </button>
+            <button
+              onClick={() => setActiveTab('admin')}
+              className={`w-11 h-11 rounded-2xl flex items-center justify-center transition-all ${
+                activeTab === 'admin'
+                  ? 'bg-purple-50 text-purple-700 shadow-inner border border-purple-200/70'
+                  : 'text-purple-400 hover:text-purple-600 hover:bg-purple-50/50'
+              }`}
+              title="Admin Role Manager"
+            >
+              <Shield size={20} />
+            </button>
+          </>
         )}
 
         {/* Volunteer Portal */}
